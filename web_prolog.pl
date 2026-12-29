@@ -182,8 +182,9 @@ web_prolog_handler(Profile, Sandbox, WS, '/ws') :-
         ( spawn_browser_relay(WS, Principal, Identity, AnswerTerms, Namespace, Relay),
           setup_call_cleanup(
               observe_activity_start(ws_connection, Reader, Principal, websocket),
-              once(read_loop(WS, Relay, Reader, Profile, Sandbox,
-                             Principal, Identity)),
+              (delivery_order:bind_relay(Relay),
+               once(read_loop(WS, Relay, Reader, Profile, Sandbox,
+                             Principal, Identity))),
               call_cleanup(retire_websocket_namespace(Namespace),
                   (close_connection(Relay),
                    observe_activity_end(ws_connection, Reader, disconnected)))) ),
@@ -343,7 +344,13 @@ dispatch_text(Text, Relay, Reader, Profile, Sandbox, Principal, Identity) :-
     catch(observe_request(Principal, websocket, Command,
                     dispatch_governed(Command, JSON, Relay, Reader,
                                       Profile, Sandbox, Principal, Identity)),
-          Error, spawn_dispatch_error(ReplyContext, Relay, Error)).
+          Error,
+          ( Command == send, json_integer_field(JSON,delivery_id,Id) ->
+              % Preserve rejection and advance only after earlier work in
+              % the relay. The next down must not wait on a rejected send.
+              note_ws_ip_offense(Error),
+              Relay ! '$rejected_send'(Id,Error)
+          ; spawn_dispatch_error(ReplyContext, Relay, Error) )).
 
 % Correlation belongs to this command, including admission/startup errors.
 % Non-spawn commands and legacy senders keep their original error path.
@@ -677,10 +684,17 @@ relay_message(WS, '$transport_hello'(Version, IoAck, AnswerTerms, Profile, Sandb
 relay_message(WS, '$peer_close'(Code, Reason)) :- !,
     catch(ws_reply_close(WS, Code, Reason), _, true),
     true.
+relay_message(WS, '$rejected_send'(Id,Error)) :- !,
+    send_event(WS,error(Error)),
+    self(Relay),
+    delivery_order:dispatched(Relay,Id).
 relay_message(WS, '$ws_command'(Command, JSON)) :- !,
     self(Relay),
     catch(relay_command(Command, JSON, Relay), Error,
-          send_event(WS, error(Error))).
+          send_event(WS, error(Error))),
+    ( Command == send, json_integer_field(JSON,delivery_id,Id) ->
+        delivery_order:dispatched(Relay,Id)
+    ; true ).
 relay_message(WS, '$toplevel_call'(JSON, Goal0, Options0, Profile, Sandbox)) :- !,
     self(Relay),
     catch(
@@ -732,6 +746,9 @@ lineage_command_error(_, '$spawn'(_,_,Reader,_), Error) :- !,
     thread_send_message(Reader,'$spawn_failed'(Error)).
 lineage_command_error(_, '$toplevel_spawn'(_,Reader,_), Error) :- !,
     thread_send_message(Reader,'$spawn_failed'(Error)).
+lineage_command_error(WS, '$ws_command'(send,JSON), Error) :-
+    json_integer_field(JSON,delivery_id,Id), !,
+    relay_message(WS,'$rejected_send'(Id,Error)).
 lineage_command_error(WS, _, Error) :- send_event(WS,error(Error)).
 
 run_spawn_goal(statechart_actor:run_document(Model,M,P,App,Trace,Base)) :- !,

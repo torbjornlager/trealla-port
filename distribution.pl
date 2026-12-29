@@ -525,9 +525,12 @@ remote_writer_start(WS, URL, Owner, capabilities(Sync,Correlated)) :-
     ( Ready == true -> remote_writer_loop(WS, URL) ; true ).
 
 send_transport_hello(WS) :-
+    ( web_prolog:current_node_url(Origin) ->
+        Extra = [delivery_barrier-string_atom(Origin)]
+    ; Extra = [] ),
     web_prolog:object([command-string_atom(transport_hello),
                        version-number(1),browser_pids-boolean(true),
-                       io_ack-boolean(true),answer_terms-boolean(true)], JSON),
+                       io_ack-boolean(true),answer_terms-boolean(true)|Extra], JSON),
     web_prolog_send(WS, JSON).
 
 % A send queued before the welcome was still sent by its actor: deliver it
@@ -932,9 +935,11 @@ notify_wire_monitors([_|Monitors], WirePid, URL) :-
 remote_reader_loop(WS, URL, Writer) :-
     catch(web_prolog_receive(WS, Message), Error, Message = reader_error(Error)),
     ( Message = pairs(_) ->
-        catch(dispatch_remote_event(Message, URL, Writer), EventError,
-              notify_connection_error(Writer, EventError)),
-        remote_reader_loop(WS, URL, Writer)
+        catch(dispatch_remote_event(Message, URL, Writer), EventError, true),
+        ( nonvar(EventError), EventError=error(timeout_error(peer_delivery,stream),delivery_order) ->
+            connection_lost(Writer,URL,EventError)
+        ; ( nonvar(EventError) -> notify_connection_error(Writer, EventError) ; true ),
+          remote_reader_loop(WS, URL, Writer) )
     ; Message = close(Code, Reason) ->
         connection_lost(Writer, URL, close(Code, Reason))
     ; Message == end_of_file ->
@@ -980,6 +985,11 @@ dispatch_remote_type(actor_message, JSON, _, Writer) :- !,
     json_event_term(JSON, message, Message),
     Writer ! '$local_actor_message'(TargetId, Message).
 dispatch_remote_type(Type, JSON, URL, Writer) :-
+    ( Type == down,
+      web_prolog:json_integer_field(JSON,delivery_stream,Stream),
+      web_prolog:json_integer_field(JSON,delivery_id,Id)
+    -> delivery_order:await_delivery(URL,Stream,Id)
+    ; true ),
     web_prolog:json_pid_field(JSON, pid, WirePid),
     ( web_prolog:json_text_field(JSON,toplevel_correlation,RefText)
     -> read_term_from_atom(RefText,Ref,[]),ground(Ref),

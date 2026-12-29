@@ -572,6 +572,23 @@ Connection-loss notifications, monitor delivery and actor messages are unchanged
 Trinity version 1 is also announced with `X-Web-Prolog-Protocol: 1` and its JSON vocabulary.
 Extensions such as `permessage-deflate` remain unsupported.
 
+### Ordering public replies and monitor notifications
+
+A publicly addressed node asks compatible peers for a delivery barrier
+when sending the transport hello. A reply can travel on a separate
+authenticated connection from its monitor notification. For a positioned
+`down`, the reader waits until the corresponding relay has processed
+the send, including handled rejections. Subsequent events on the reader
+cannot pass it. The relay keeps one position per active stream. Waiters
+are private and do not consume application messages.
+
+Disconnect removes the position and wakes waiters. If a live stream
+does not reach the requested position in 30 seconds, the reader reports
+connection loss. Other users of that connection can be affected. Delivery
+across a disconnect remains best effort. Both peers must support the
+extension for ordering across sockets. Ordinary mailbox selection, PIDs
+and application timeouts are unchanged.
+
 ## Native Web Prolog protocol
 
 `web_prolog.pl` implements the protocol specified by the Trinity demonstrator

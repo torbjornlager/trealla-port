@@ -118,6 +118,7 @@ waits for their normal cleanup under a bounded timeout.
 % Load the client before extending its owner hook: Trealla otherwise sees
 % a hook-only rpc module and may leave the client predicates unavailable.
 :- use_module(native_thread_control, []).
+:- use_module(delivery_order, []).
 :- use_module(answer_terms,[check_answer_term/1,finite_query_error/2]).
 :- use_module(actor_authority, []).
 :- use_module(rpc).
@@ -907,6 +908,7 @@ handle_ws_route(_Port, C, Ver, Peer, Headers, WebSocketHandler,
        setup_call_cleanup(
            set_connection_governance(Principal, Identity, ClientIP),
            ( set_connection_answer_terms(Headers),
+             delivery_order:open_stream(Principal, Headers),
              ws_accept(C, Headers, WebSocket, WebSocketOptions),
              setup_call_cleanup(true,
                 call(WebSocketHandler, WebSocket, PathAtom),
@@ -1231,6 +1233,7 @@ set_connection_governance(Principal, Identity, ClientIP) :-
     assertz(connection_governance(Thread, Principal, Identity, ClientIP)).
 
 clear_connection_governance :-
+    delivery_order:close_stream,
     thread_self(Thread),
     retractall(connection_governance(Thread, _, _, _)),
     retractall(connection_answer_terms(Thread, _)).
