@@ -734,6 +734,8 @@ lineage_command_error(_, '$toplevel_spawn'(_,Reader,_), Error) :- !,
     thread_send_message(Reader,'$spawn_failed'(Error)).
 lineage_command_error(WS, _, Error) :- send_event(WS,error(Error)).
 
+run_spawn_goal(statechart_actor:run_document(Model,M,P,App,Trace,Base)) :- !,
+    statechart_actor:run_document(Model,M,P,App,Trace,Base).
 run_spawn_goal(statechart_actor:run_chart(Model,M,P,App,Trace)) :- !,
     statechart_actor:run_chart(Model,M,P,App,Trace).
 run_spawn_goal(remote_server:run(Guard,State)) :- !,

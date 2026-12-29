@@ -2525,16 +2525,20 @@ four types, copied/inline sources, replies, monitors, name conflicts, sender and
 receiver sandbox rejection, rollback and unrelated monitors.
 
 Remote `statechart_spawn/2` and `<spawn type="statechart">` use the same
-constructor and the SWI-compatible `interpret/1`, `interpret_text/1`,
-`interpret_trace/2` and `interpret_text_trace/2` wire entries. A narrow Trealla
-receiver adapter shares local chart preparation and runs the resulting model
-in the transport-created actor: its returned pid is the actual chart, without
-an extra wrapper actor. Caller-supplied definitions of those entry predicates
-retain ordinary source treatment; qualified private runtime calls are not
-made public.
+constructor. For `src_uri/1` the caller resolves and fetches the initial XML
+under its own source policy before dispatch. The `interpret_document_trace/3`
+wire entry carries the trace setting, XML and resolved base URI. Both peers
+need support for that entry. A chart created from text still uses
+`interpret_text_trace/2`. The receiver also accepts the earlier `interpret/1`,
+`interpret_text/1` and `interpret_trace/2` entries. Caller-supplied definitions
+of those predicates retain ordinary source treatment.
 
-For remote charts, the destination fetches URI XML and resolves root-relative
-XML URIs against its configured public URL, applying its own fetch limits.
+The destination prepares the chart and runs it in the transport-created
+actor. Relative document references resolve against the chart's base URI.
+Each new fetch uses the executing node's origin, address and resource
+restrictions. The base URI grants no access. Outside a document, root-relative
+chart URIs use the caller's configured public URL.
+
 The sender copies supplemental `src_predicates/1` at invocation and resolves
 supplemental Prolog URI sources under its own policy, as above. Supplemental
 Prolog precedes the embedded datamodel. The destination independently applies

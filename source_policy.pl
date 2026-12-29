@@ -7,11 +7,13 @@
       reset_source_policy/0,
       resolve_source_options/2,
       fetch_source_uri/2,
+      fetch_source_uri/3,
       uri_atom/2,
       canonical_node_uri/2,
       normalize_source_origin/2,
       source_origin_allowed/1,
       resolve_redirect_uri/3,
+      resolve_document_uri/3,
       resolve_source_host/3,
       source_address_allowed/2
     ]).
@@ -149,8 +151,18 @@ resolve_source_options([src_uri(URI)|Options],
 resolve_source_options([Option|Options], [Option|Resolved]) :-
     resolve_source_options(Options, Resolved).
 
+:- multifile document_base_uri/1.
+
 fetch_source_uri(URI0, Text) :-
-    uri_atom(URI0, URI),
+    fetch_source_uri(URI0, Text, _).
+
+% Return the same resolved address that we check and fetch. A document
+% base supplies a location, never permission to load another document.
+fetch_source_uri(URI0, Text, URI) :-
+    uri_atom(URI0, Atom),
+    ( document_base_uri(Base) -> resolve_document_uri(Base, Atom, URI)
+    ; URI = Atom
+    ),
     atom_length(URI, URILength),
     ( URILength =< 4096 -> true
     ; throw(error(resource_error(input_size(src_uri, URILength, 4096)),
@@ -439,6 +451,33 @@ resolve_redirect_uri(Base0, Location0, URI) :-
       ; base_directory(Base, Directory), atom_concat(Directory, Location, URI)
       )
     ).
+
+% Document references retain their directory and collapse literal dot segments.
+resolve_document_uri(Base, Ref, URI) :-
+    ( Ref == '' -> Raw = Base
+    ; sub_atom(Ref, N, 1, _, ':'), sub_atom(Ref, 0, N, _, Scheme),
+      \+ sub_atom(Scheme, _, 1, _, '/'), \+ sub_atom(Scheme, _, 1, _, '?')
+    -> Raw = Ref  % Never reinterpret an unsupported scheme as a local path.
+    ; resolve_redirect_uri(Base, Ref, Raw)
+    ),
+    parse_http_uri(Raw, _, _, _, PathQuery),
+    ( sub_atom(PathQuery, Q, 1, _, '?')
+    -> sub_atom(PathQuery, 0, Q, _, Path), sub_atom(PathQuery, Q, _, 0, Query)
+    ; Path=PathQuery, Query='' ),
+    atomic_list_concat(Segments, '/', Path),
+    document_path_segments(Segments, [], Reversed), reverse(Reversed, Clean),
+    atomic_list_concat(Clean, '/', Normal), base_root(Raw, Root),
+    atom_concat(Root, Normal, Prefix), atom_concat(Prefix, Query, URI).
+document_path_segments([], Acc, Acc).
+document_path_segments(['.'|Rest], Acc, Out) :- !,
+    document_directory_tail(Rest, Acc, Out).
+document_path_segments(['..'|Rest], Acc, Out) :- !,
+    ( Acc=[_,Root|Tail] -> Next=[Root|Tail] ; Next=Acc ),
+    document_directory_tail(Rest, Next, Out).
+document_path_segments([Part|Rest], Acc, Out) :-
+    document_path_segments(Rest, [Part|Acc], Out).
+document_directory_tail([], Acc, [''|Acc]) :- !.
+document_directory_tail(Rest, Acc, Out) :- document_path_segments(Rest, Acc, Out).
 
 base_scheme(Base, Scheme) :-
     parse_http_uri(Base, Scheme, _, _, _).

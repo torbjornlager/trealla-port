@@ -44,7 +44,8 @@ create_chart(Mode,Profile,Caller,Source,Trace,Options0,Pid,NameOptions) :-
 % entry. The actor created by the transport is the chart, not a proxy parent.
 prepare_chart(Mode,Profile,Caller,Source,Trace,Options0,Entry,Options) :-
  actors:validate_spawn_value(boolean,Trace),
- chart_text(Source,Text),
+ materialize_chart_source(Source,Document),
+ chart_text(Document,Text),
  resource_policy:check_source_options_size([src_text(Text)]),
  statechart_model:statechart_compile_text(Text,Model0),
  validate_features(Model0),
@@ -58,7 +59,9 @@ prepare_chart(Mode,Profile,Caller,Source,Trace,Options0,Entry,Options) :-
  maplist(check_model_term(Mode,Profile,SourceModule,AppPIs),ChartModel),
  copy_term(ChartModel-Prepared,Model-Loaded),
  Options=[src_list([])|Loaded],
- Entry=statechart_actor:run_chart(Model,Mode,Profile,AppPIs,Trace).
+ (Document=statechart_actor:interpret_document(_,Base)
+ -> Entry=statechart_actor:run_document(Model,Mode,Profile,AppPIs,Trace,Base)
+ ; Entry=statechart_actor:run_chart(Model,Mode,Profile,AppPIs,Trace)).
 
 chart_caller(Caller,Module) :-
  (nonvar(Caller),Caller\==actor_context -> Module=Caller
@@ -66,16 +69,20 @@ chart_caller(Caller,Module) :-
  ; var(Caller) -> Module=user
  ; throw(error(existence_error(actor_context,source_module),statechart_spawn/2))).
 
-chart_text(statechart_actor:interpret_text(Text),Text).
-chart_text(statechart_actor:interpret(URI0),Text) :-
- resolve_chart_uri(URI0,URI),source_policy:fetch_source_uri(URI,Text).
-resolve_chart_uri(URI0,URI) :-
- source_policy:source_text_atom(URI0,Atom),
- (sub_atom(Atom,0,1,_,'/') ->
-   (catch(web_prolog:current_node_url(Base),_,fail) ->
-     source_policy:resolve_redirect_uri(Base,Atom,URI)
+% Fetch in the creating context, then carry text and its origin together.
+materialize_chart_source(statechart_actor:interpret(URI0),statechart_actor:interpret_document(Text,URI)) :- !,
+ source_policy:uri_atom(URI0,Ref),
+ ( sub_atom(Ref,0,1,_,'/'), \+ document_base(_) ->
+   ( catch(web_prolog:current_node_url(Node),_,fail) ->
+     source_policy:resolve_redirect_uri(Node,Ref,Location)
    ; throw(error(existence_error(node,public_url),statechart_spawn/2)))
- ; URI=Atom).
+ ; Location=Ref ),
+ source_policy:fetch_source_uri(Location,Text,URI).
+materialize_chart_source(statechart_actor:interpret_document(Text,Base),statechart_actor:interpret_document(Text,Base)) :- !,
+ must_be(atom,Base).
+materialize_chart_source(Source,Source).
+chart_text(statechart_actor:interpret_document(Text,_),Text).
+chart_text(statechart_actor:interpret_text(Text),Text).
 validate_features(Model) :-
  (member(Term,Model),unsupported(Term,Feature) ->
   throw(error(domain_error(trealla_statechart_feature,Feature),statechart_spawn/2));true).
@@ -237,14 +244,12 @@ create_remote_chart(M,P,Caller,Source,Trace,Node,Options0,Pid,NameOptions) :-
  isolation:rewrite_source_options(Options0,Module,Materialized),
  source_policy:resolve_source_options(Materialized,Sources),
  sandbox_policy:sandbox_prepare_options(M,P,Module,Sources,_),
- % URI XML belongs to the destination's fetch policy. Text can also be
- % checked locally without changing the portable payload sent to the peer.
- (Source=statechart_actor:interpret_text(_) ->
-   prepare_chart(M,P,Module,Source,Trace,Sources,_,_);true),
- traced_source_entry(Source,Trace,Entry),
+ materialize_chart_source(Source,Document),
+ prepare_chart(M,P,Module,Document,Trace,Sources,_,_),
+ traced_source_entry(Document,Trace,Entry),
  append(NameOptions,[node(Node)|Sources],Effective),
  spawn_runtime(Entry,Pid,Effective).
-traced_source_entry(statechart_actor:interpret(URI),Trace,interpret_trace(Trace,URI)).
+traced_source_entry(statechart_actor:interpret_document(Text,Base),Trace,interpret_document_trace(Trace,Text,Base)).
 traced_source_entry(statechart_actor:interpret_text(Text),Trace,interpret_text_trace(Trace,Text)).
 
 create_remote_behaviour(Entry,Options,Pid,NameOptions) :-
@@ -268,6 +273,13 @@ check_action(M,P,C,A,script(Goal)) :- check_with_policy(M,P,C,A,Goal).
 check_with_policy(M,P,C,A,G) :-
  profile_policy:profile_check_goal(P,G),
  (M==off -> true;sandbox_policy:sandbox_check_goal_(M,P,C,A,G)).
+
+:- thread_local((document_base/1)).
+:- multifile source_policy:document_base_uri/1.
+source_policy:document_base_uri(Base) :- statechart_actor:document_base(Base).
+run_document(Model,Mode,Profile,AppPIs,Trace,Base) :-
+ setup_call_cleanup(assertz(document_base(Base)),
+   run_chart(Model,Mode,Profile,AppPIs,Trace),retractall(document_base(_))).
 
 run_chart(Model,Mode,Profile,AppPIs,Trace) :-
  setup_call_cleanup(
