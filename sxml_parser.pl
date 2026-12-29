@@ -75,11 +75,12 @@ xml_misc --> xml_comment, !, xml_misc.
 xml_misc --> xml_processing_instruction, !, xml_misc.
 xml_misc --> [].
 
-xml_element(element(Name, Attrs, [])) -->
-    [60], xml_name(Name), xml_attributes(Attrs), xml_spaces, [47,62], !.
 xml_element(element(Name, Attrs, Children)) -->
-    [60], xml_name(Name), xml_attributes(Attrs), xml_spaces, [62],
-    xml_children(Name, Children).
+    [60], xml_name(Name), xml_attributes(Attrs), xml_spaces,
+    xml_element_body(Name, Children).
+
+xml_element_body(_, []) --> [47,62], !.
+xml_element_body(Name, Children) --> [62], xml_children(Name, Children).
 
 xml_children(Name, Children) -->
     [60,47], !, xml_name(Close), xml_spaces, [62],
@@ -90,14 +91,15 @@ xml_children(Name, Children) -->
     xml_processing_instruction, !, xml_children(Name, Children).
 xml_children(Name, [Text|Children]) -->
     [60,33,91,67,68,65,84,65,91], !,
-    codes_until([93,93,62], Codes),
+    cdata_codes(Codes),
     { normalized_text(Codes, Text) },
     xml_children(Name, Children).
 xml_children(Name, [Element|Children]) -->
     xml_element(Element), !,
     xml_children(Name, Children).
 xml_children(Name, Children) -->
-    text_until_tag(Codes),
+    % If markup failed at '<', an empty text node would retry forever.
+    text_until_tag(Codes), { Codes = [_|_] },
     { decoded_normalized_text(Codes, Text) },
     xml_text_children(Text, Name, Children).
 
@@ -160,11 +162,17 @@ xml_space_code(10).
 xml_space_code(13).
 xml_space_code(32).
 
-xml_comment --> [60,33,45,45], codes_until([45,45,62], _).
-xml_processing_instruction --> [60,63], codes_until([63,62], _).
+% Scan fixed terminators directly. Only CDATA needs the consumed text.
+xml_comment --> [60,33,45,45], comment_tail.
+comment_tail --> [45,45,62], !.
+comment_tail --> [_], comment_tail.
 
-codes_until(End, []) --> End, !.
-codes_until(End, [C|Codes]) --> [C], codes_until(End, Codes).
+xml_processing_instruction --> [60,63], instruction_tail.
+instruction_tail --> [63,62], !.
+instruction_tail --> [_], instruction_tail.
+
+cdata_codes([]) --> [93,93,62], !.
+cdata_codes([C|Codes]) --> [C], cdata_codes(Codes).
 
 text_until_tag([]) --> lookahead(60), !.
 text_until_tag([C|Codes]) --> [C], { C =\= 60 }, text_until_tag(Codes).

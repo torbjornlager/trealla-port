@@ -8,6 +8,7 @@
 run_sxml_parser_tests :-
     test_swi_tree_shape,
     test_cdata_and_entities,
+    test_markup_boundaries,
     test_semantic_validation,
     test_structural_validation,
     test_model_compilation,
@@ -34,6 +35,17 @@ test_cdata_and_entities :-
     Nested == '<statechart version="0.2" initial="c"><final id="c"/></statechart>',
     validate_sxml_structure(Tree),
     format("sxml CDATA and entity decoding ok~n").
+
+test_markup_boundaries :-
+    sxml_parse_text('<?abc??><r><!--x---><a x="y" /><b></b><![CDATA[t]]]></r>', Tree),
+    Tree == [element(r,[],[element(a,[x=y],[]),element(b,[],[]),'t]'])],
+    forall(member(Bad, ['<r><!--x</r>', '<r><?x</r>', '<r><![CDATA[x</r>',
+                        '<r><a/ ></r>', '<r x="y"/ >']),
+           catch((sxml_parse_text(Bad, _), fail),
+                 error(syntax_error(xml_document),_), true)),
+    catch((sxml_parse_text('<r><a></r>', _), fail),
+          error(syntax_error(mismatched_xml_tag(a,r)),_), true),
+    writeln('sxml delimiters and incomplete markup ok').
 
 test_semantic_validation :-
     Invalid = '<statechart version="0.2" initial="missing"><state id="s"/></statechart>',

@@ -183,6 +183,13 @@ fetch_source_uri(URI0, Text, URI) :-
             source_fetch_exception(Error0, URI, Error),
             throw(Error) )),
     disarm_resource_timer(Timer),
+    source_text_bytes(Bytes, Text).
+
+source_text_bytes(ascii(Atom), Text) :- !,
+    ( var(Text) -> Text = Atom
+    ; atom_codes(Atom, Codes), atom_codes(Text, Codes)
+    ).
+source_text_bytes(Bytes, Text) :-
     utf8_decode(Bytes, Codes),
     atom_codes(Text, Codes).
 
@@ -521,14 +528,20 @@ tls_verification_options(false, []).
 tls_verification_options(true, [verify(false)]).
 
 send_source_request(Stream, Host, Port, Path) :-
-    write_http(Stream, 'GET ~w HTTP/1.1\r\n', [Path]),
-    write_http(Stream, 'Host: ~w:~w\r\n', [Host,Port]),
-    write_http(Stream, 'Accept: text/x-prolog, text/plain;q=0.9, */*;q=0.1\r\n', []),
-    write_http(Stream, 'Connection: close\r\n\r\n', []),
+    format(atom(Request),
+           'GET ~w HTTP/1.1\r\nHost: ~w:~w\r\nAccept: text/x-prolog, text/plain;q=0.9, */*;q=0.1\r\nConnection: close\r\n\r\n',
+           [Path,Host,Port]),
+    write_request(Stream, Request),
     flush_output(Stream).
 
-write_http(Stream, Format, Arguments) :-
-    format(atom(Atom), Format, Arguments), atom_codes(Atom, Bytes),
+% Only ASCII has the same wire representation as the original put_byte loop.
+:- if(predicate_property('$byte_length'(_,_), built_in)).
+write_request(Stream, Request) :-
+    atom_length(Request, N), '$byte_length'(Request, N), !,
+    '$bwrite'(Stream, Request).
+:- endif.
+write_request(Stream, Request) :-
+    atom_codes(Request, Bytes),
     write_bytes(Stream, Bytes).
 
 write_bytes(_, []).
@@ -581,7 +594,7 @@ read_response_body(Stream, Headers, Limit, Bytes) :-
     ; optional_header(Headers, 'content-length', LengthAtom)
     -> ( catch(atom_number(LengthAtom, Length), _, fail),
          integer(Length), Length >= 0
-       -> enforce_body_limit(Length, Limit), read_exact_bytes(Stream, Length, Bytes)
+       -> enforce_body_limit(Length, Limit), read_fixed_body(Stream, Length, Bytes)
        ; throw(error(source_uri_protocol_error(content_length(LengthAtom)),
                      source_policy:fetch_source_uri/2))
        )
@@ -616,6 +629,28 @@ hex_value([Code|Codes], Value0, Value) :-
 hex_digit_value(C, V) :- C >= 0'0, C =< 0'9, !, V is C - 0'0.
 hex_digit_value(C, V) :- C >= 0'a, C =< 0'f, !, V is C - 0'a + 10.
 hex_digit_value(C, V) :- C >= 0'A, C =< 0'F, V is C - 0'A + 10.
+
+% The policy limit was checked before this read. Bound the engine's
+% up-front allocation even for nodes configured with much larger limits.
+% Chunked bodies must still join bytes before decoding split UTF-8 sequences.
+:- if(predicate_property('$byte_length'(_,_), built_in)).
+read_fixed_body(Stream, Length, Body) :-
+    Length >= 32, Length =< 1048576, !,
+    ( '$bread'(Stream, Length, Raw) ->
+        % Binary read_string maps each octet to one character without
+        % interpreting malformed input. Only ASCII retains its byte count.
+        setup_call_cleanup(open_string(Raw, Temp),
+            ( set_stream(Temp, type(binary)), read_string(Temp, Length, Block) ),
+            close(Temp)),
+        atom_chars(Atom, Block),
+        ( '$byte_length'(Block, Length) -> Body = ascii(Atom)
+        ; atom_codes(Atom, Body)
+        )
+    ; throw(error(source_uri_protocol_error(unexpected_eof),
+                  source_policy:fetch_source_uri/2))
+    ).
+:- endif.
+read_fixed_body(Stream, Length, Bytes) :- read_exact_bytes(Stream, Length, Bytes).
 
 read_exact_bytes(_, 0, []) :- !.
 read_exact_bytes(Stream, Count, [Byte|Bytes]) :-
@@ -705,7 +740,7 @@ source_text_atom(Text, Atom) :- is_list(Text), !,
 source_text_atom(Text, _) :-
     throw(error(type_error(text, Text), source_policy)).
 
-utf8_decode([], []).
+utf8_decode([], []) :- !.
 utf8_decode([Byte|Bytes], [Code|Codes]) :-
     ( Byte =< 127 -> Code = Byte, Rest = Bytes
     ; Byte >= 194, Byte =< 223 ->

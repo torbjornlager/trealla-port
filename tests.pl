@@ -265,6 +265,7 @@ run_test_group(tokens) :-
     reset_auth_policy.
 run_test_group(source_policy) :-
     t85, t86, t87, t88, t93, t94, t108,
+    test_source_body,
     reset_source_policy.
 run_test_group(ip_policy) :-
     t89, t90, t91, t92,
@@ -2588,6 +2589,35 @@ t84 :-
                 /*******************************
                 * SOURCE URI POLICY (85-88,93-94) *
                 *******************************/
+
+test_source_body :-
+    Text = '012345678901234567890123456789ab',
+    fixed_source(Text, 32, Body),
+    source_policy:source_text_bytes(Body, Result), Result == Text,
+    source_policy:source_text_bytes(Body, Text),
+    \+ source_policy:source_text_bytes(Body, wrong),
+    catch((source_policy:source_text_bytes(Body, 42), fail),
+          error(type_error(atom,42),_), true),
+    atom_concat(Text, 'é😀', Unicode),
+    fixed_source(Unicode, 38, Encoded),
+    source_policy:source_text_bytes(Encoded, Unicode),
+    resource_policy:check_text_size(src_text, Unicode, 38),
+    catch((resource_policy:check_text_size(src_text, Unicode, 37), fail),
+          error(resource_error(input_size(src_text,38,37)),_), true),
+    catch((resource_policy:check_text_size(src_text, [], 1), fail),
+          error(resource_error(input_size(src_text,2,1)),_), true),
+    fixed_source(Unicode, 37, Partial),
+    catch((source_policy:source_text_bytes(Partial, _), fail),
+          error(source_uri_protocol_error(invalid_utf8),_), true),
+    catch((fixed_source(Text, 33, _), fail),
+          error(source_uri_protocol_error(unexpected_eof),_), true),
+    writeln('fixed source bodies, UTF-8 and byte limits ok').
+
+fixed_source(Input, Length, Body) :-
+    setup_call_cleanup(open_string(Input, Stream),
+        ( set_stream(Stream, type(binary)),
+          source_policy:read_fixed_body(Stream, Length, Body) ),
+        close(Stream)).
 
 t85 :-
     reset_source_policy,

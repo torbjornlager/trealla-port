@@ -203,11 +203,18 @@ check_ws_frame_size(Text) :-
     check_text_size(ws_frame, Text, Limit).
 
 check_text_size(Field, Text, Limit) :-
-    text_codes(Text, Codes), utf8_size(Codes, Size),
+    text_size(Text, Size),
     ( Size =< Limit -> true
     ; throw(error(resource_error(input_size(Field, Size, Limit)),
                   resource_policy))
     ).
+
+% A materialized atom already has a UTF-8 byte count. The special atom
+% [] has two printable characters but the engine counts it as an empty list.
+:- if(predicate_property('$byte_length'(_,_), built_in)).
+text_size(Text, Size) :- atom(Text), Text \== [], !, '$byte_length'(Text, Size).
+:- endif.
+text_size(Text, Size) :- text_codes(Text, Codes), utf8_size(Codes, Size).
 
 text_codes(Text, Codes) :- atom(Text), !, atom_codes(Text, Codes).
 text_codes(Text, Codes) :- packed_string(Text), !, string_codes(Text, Codes).
