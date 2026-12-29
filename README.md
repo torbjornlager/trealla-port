@@ -340,6 +340,20 @@ selects native frame I/O. With stock Trealla 4.2.12 and earlier engines it
 keeps the Prolog transport. The choice is made once at open time. No failed
 operation is retried using a different reader or writer.
 
+On stock 4.2.12 the Prolog socket reader keeps the current frame and any
+completed fragments across task cancellation. Another task can resume with
+the same WebSocket handle, including with a smaller payload limit. A second
+reader while the first is active gets a busy-stream error. Waiting for input
+is interruptible. The reader saves each available block under `sig_atomic/1`
+and retains bytes belonging to the next frame.
+
+After upgrading, read through `ws_receive/[2,3]` exclusively. A raw socket
+peek cannot see bytes already buffered by the WebSocket reader. Use
+`ws_close/3` when abandoning a client connection so buffered input is freed.
+Both server entry points clear this state when the handler exits. The exact
+byte reader remains in use for files and older engines such as 3.14.20.
+It does not support resuming a partial frame after task cancellation.
+
 The node still owns the HTTP upgrade, access checks, subprotocol selection,
 Web Prolog messages and close handling. Stock Trealla 4.2.12 accepts a
 one-byte message encoded with a 16-bit length. Once its reader returns,
@@ -353,7 +367,13 @@ unmodified upstream WebSocket source. No patch is applied. The ordinary
 `'$ws_read'/4` entry point remains available to Trealla's own library.
 
 The node checks the encoded length of each frame and enforces the per-read
-limit before consuming its payload. It assembles non-final fragments so
+limit before consuming its payload. On takeover the native reader first
+checks bytes retained from completed fragments. If these already exceed
+the new limit, the receive raises `websocket_protocol_error(message_limit(Limit))`
+immediately, even when the peer sends nothing further. Equality permits
+an empty final continuation.
+
+The reader assembles non-final fragments so
 that every continuation header remains visible. It hands the final frame
 or control frame to the native reader while retaining the same reader
 reservation. Trealla performs final message decoding and UTF-8 validation,
