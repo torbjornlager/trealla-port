@@ -43,6 +43,7 @@ distribution_sync_tests :-
     distribution:writer_message('$wire_event'(7,down,down(7,'$sync_monitor'(100),kill)),unused,unused,true),
     receive({down(7,'$sync_monitor'(100),_)->fail},[timeout(0),on_timeout(true)]),
     endpoint_reply_vectors,
+    endpoint_order_vectors,
     close_confirmation_vectors,
     writeln('Outbound synchronous vectors: ok').
 
@@ -71,3 +72,44 @@ endpoint_reply_vectors :-
     distribution:writer_message('$local_actor_message'(900,
       '$toplevel_reply'('$toplevel_sync'(700),failure(17))),unused,'http://127.0.0.1:1234',true),
     receive({'$sync_answer'('$toplevel_sync'(700),_) -> fail},[timeout(0),on_timeout(true)]).
+
+:- multifile actors:hook_send/2.
+actors:hook_send(_, endpoint_delivery_fault) :- throw(endpoint_delivery_fault).
+
+% Model the writer after the reader has decoded two successive frames.
+% Both alternatives must be selectable, just as in statechart_halt/3.
+endpoint_order_vectors :-
+    self(Self),
+    distribution:endpoint_for_target(Self,Self,Id),
+    distribution:endpoint_for_target(Self,Self,Again), Again==Id,
+    URL='http://return.test', P=77@URL,
+    distribution:writer_message('$local_actor_message'(Id,endpoint_delivery_fault),unused,URL,true),
+    Reply='$local_actor_message'(Id,reply(true)),
+    Down='$wire_event'(77,down,down(P,wire,true)),
+    prepare_endpoint_monitor(Self),
+    distribution:writer_message(Reply,unused,URL,true),
+    distribution:writer_message(Down,unused,URL,true),
+    receive({reply(true) -> true; down(P,ref,_) -> fail},[timeout(0),on_timeout(fail)]),
+    receive({down(P,ref,true) -> true},[timeout(0),on_timeout(fail)]),
+    prepare_endpoint_monitor(Self),
+    distribution:writer_message(Down,unused,URL,true),
+    distribution:writer_message(Reply,unused,URL,true),
+    receive({reply(true) -> fail; down(P,ref,true) -> true},[timeout(0),on_timeout(fail)]),
+    receive({reply(true) -> true},[timeout(0),on_timeout(fail)]),
+    % A handle on another connection, or on a closed one, cannot deliver.
+    distribution:endpoint_for_target(9,Self,Other), Other\==Id,
+    distribution:writer_message('$local_actor_message'(Other,wrong_writer),unused,URL,true),
+    distribution:forget_writer_endpoints(Self),
+    distribution:writer_message(Reply,unused,URL,true),
+    receive({wrong_writer -> fail; reply(_) -> fail},[timeout(0),on_timeout(true)]),
+    distribution:return_endpoint(9,Other,Self),
+    distribution:forget_writer_endpoints(9),
+    spawn(receive({finish -> true}),Target,[link(false),monitor(true)]),
+    distribution:endpoint_for_target(Self,Target,Stopped),
+    Target ! finish,
+    receive({down(Target,Target,true) -> true},[timeout(2),on_timeout(fail)]),
+    \+ distribution:return_endpoint(Self,Stopped,_).
+
+prepare_endpoint_monitor(Self) :-
+    nb_setval('$distribution_targets',[target(77,Self,live,transparent)]),
+    nb_setval('$distribution_monitors',[monitor(77,ref,Self)]).

@@ -72,6 +72,12 @@ actors:hook_terminal_stream('@'('$io_endpoint'(_),_)) :- !.
 :- multifile hook_transport_error/2. % +NodeURL, +Error (not a spawn reply)
 
 :- dynamic io_endpoint_target/2.
+:- dynamic return_endpoint/3. % Writer, Id, local PID
+
+:- catch(mutex_create(_, [alias('$distribution_return_endpoints')]),
+         error(permission_error(create, mutex,
+                                '$distribution_return_endpoints'), _),
+         true).
 
 :- catch(mutex_create(_, [alias('$distribution_io_endpoints')]),
          error(permission_error(create, mutex,
@@ -159,7 +165,7 @@ default_header(Name, Value, Options, [header(Name, Value)|Options]).
 
 remote_node_close(Node) :-
     Node = remote_node(_URL, Reader, Writer),
-    manager_forget_endpoints_if_running(Writer),
+    forget_writer_endpoints(Writer),
     % Cancellation is cooperative: never close the shared stream while the
     % reader can still be inside get_byte/2. Its registry entry is removed
     % by at_exit, after the reader goal has unwound.
@@ -601,8 +607,15 @@ writer_message('$local_actor_message'(_, '$toplevel_reply'(Ref,_)),_,_,true) :-
     ground(Ref),Ref='$toplevel_sync'(_), !.
 writer_message('$local_actor_message'(TargetId, Message), _, _, true) :- !,
     self(Writer),
-    distribution_manager(Manager),
-    manager_send(Manager,'$endpoint_deliver'(Writer, TargetId, Message)).
+    % Enqueue before processing the next wire event. An asynchronous hop
+    % through the manager lets a subsequent down/3 overtake the reply.
+    ( integer(TargetId),
+      with_mutex('$distribution_return_endpoints',
+                 return_endpoint(Writer, TargetId, Target)) ->
+        % Preserve the manager's exception boundary for local send hooks.
+        catch(Target ! Message, _, true)
+    ; true
+    ).
 writer_message('$io_request'(JSON, RequestId, ReplyQueue), WS, _, true) :- !,
     writer_add_io_request(RequestId, ReplyQueue),
     web_prolog_send(WS, JSON).
@@ -877,7 +890,7 @@ writer_notify_connection_closed(URL) :-
     nb_setval('$distribution_monitors', []),
     writer_fail_io_requests(connection_closed),
     self(Writer),
-    manager_forget_endpoints_if_running(Writer),
+    forget_writer_endpoints(Writer),
     manager_forget_node_if_running(URL, Writer).
 
 % Snapshot before close clears waiters, targets and monitors. Include explicit
@@ -1290,6 +1303,7 @@ actors:hook_demonitor(Ref) :-
 
 actors:hook_stop(Target) :-
     forget_io_endpoints_for_target(Target),
+    forget_target_endpoints(Target),
     distribution_manager(Manager),
     manager_send(Manager,'$target_stopped'(Target)).
 
@@ -1362,12 +1376,6 @@ manager_forget_node_if_running(URL, Writer) :-
     ; true
     ).
 
-manager_forget_endpoints_if_running(Writer) :-
-    ( catch(thread_property('$distribution_manager', status(running)), _, fail) ->
-        manager_send('$distribution_manager','$endpoint_writer_forget'(Writer))
-    ; true
-    ).
-
 manager_forget_route_if_running(Pid) :-
     ( catch(thread_property('$distribution_manager', status(running)), _, fail) ->
         manager_send('$distribution_manager','$route_forget'(Pid))
@@ -1393,7 +1401,6 @@ wait_distribution_manager(Attempts) :-
     ).
 
 distribution_manager_start :-
-    nb_setval('$distribution_endpoints', []),
     distribution_manager_loop([], []).
 
 distribution_manager_loop(Nodes, Routes) :-
@@ -1459,34 +1466,8 @@ manager_message('$node_forget'(_URL, Writer), Nodes, Routes,
                 RestNodes, RestRoutes) :- !,
     remove_writer_nodes(Nodes, Writer, RestNodes),
     remove_writer_routes(Routes, Writer, RestRoutes).
-manager_message('$endpoint_writer_forget'(Writer), Nodes, Routes,
-                Nodes, Routes) :- !,
-    manager_endpoints(Endpoints),
-    remove_writer_endpoints(Endpoints, Writer, RestEndpoints),
-    nb_setval('$distribution_endpoints', RestEndpoints).
 manager_message('$target_stopped'(Target), Nodes, Routes, Nodes, Routes) :- !,
-    notify_node_target_stopped(Nodes, Target),
-    manager_endpoints(Endpoints),
-    exclude(manager_endpoint_target(Target), Endpoints, RestEndpoints),
-    nb_setval('$distribution_endpoints', RestEndpoints).
-manager_message('$endpoint_request'(Writer, Target, Caller),
-                Nodes, Routes, Nodes, Routes) :- !,
-    manager_endpoints(Endpoints),
-    ( endpoint_lookup(Endpoints, Writer, Target, Id) ->
-        NextEndpoints = Endpoints
-    ; fresh_endpoint_id(Endpoints, Id),
-      NextEndpoints = [endpoint(Writer, Id, Target)|Endpoints]
-    ),
-    nb_setval('$distribution_endpoints', NextEndpoints),
-    manager_identity(Manager),
-    Caller ! '$endpoint_reply'(Manager, Writer, Target, Id).
-manager_message('$endpoint_deliver'(Writer, Id, Message),
-                Nodes, Routes, Nodes, Routes) :- !,
-    manager_endpoints(Endpoints),
-    ( endpoint_lookup_id(Endpoints, Writer, Id, Target) ->
-        Target ! Message
-    ; true
-    ).
+    notify_node_target_stopped(Nodes, Target).
 manager_message(_, Nodes, Routes, Nodes, Routes).
 
 % The manager is deliberately a raw Trealla thread alias rather than an
@@ -1502,9 +1483,6 @@ node_writer_running(remote_node(_, Reader, Writer)) :-
 
 manager_route_pid(Pid, route(Pid, _)).
 manager_node_url(URL, node(URL, _)).
-manager_endpoint_target(Target, endpoint(_, _, EndpointTarget)) :-
-    EndpointTarget == Target.
-
 remove_writer_nodes([], _, []).
 remove_writer_nodes([Node|Nodes], Writer, Rest) :-
     Node = node(_, remote_node(_, _, NodeWriter)),
@@ -1516,36 +1494,6 @@ remove_writer_routes([Route|Routes], Writer, Rest) :-
     Route = route(_, RouteWriter),
     ( RouteWriter == Writer -> Rest = Tail ; Rest = [Route|Tail] ),
     remove_writer_routes(Routes, Writer, Tail).
-
-manager_endpoints(Endpoints) :-
-    ( nb_current('$distribution_endpoints', Endpoints) -> true ; Endpoints = [] ).
-
-remove_writer_endpoints([], _, []).
-remove_writer_endpoints([endpoint(EndpointWriter, Id, Target)|Endpoints],
-                        Writer, Rest) :-
-    ( EndpointWriter == Writer -> Rest = Tail
-    ; Rest = [endpoint(EndpointWriter, Id, Target)|Tail]
-    ),
-    remove_writer_endpoints(Endpoints, Writer, Tail).
-
-endpoint_lookup([endpoint(EndpointWriter, Id, EndpointTarget)|_], Writer,
-                Target, Id) :-
-    EndpointWriter == Writer, EndpointTarget == Target, !.
-endpoint_lookup([_|Endpoints], Writer, Target, Id) :-
-    endpoint_lookup(Endpoints, Writer, Target, Id).
-
-endpoint_lookup_id([endpoint(EndpointWriter, Id0, Target)|_], Writer, Id,
-                   Target) :-
-    EndpointWriter == Writer, Id0 =:= Id, !.
-endpoint_lookup_id([_|Endpoints], Writer, Id, Target) :-
-    endpoint_lookup_id(Endpoints, Writer, Id, Target).
-
-fresh_endpoint_id(Endpoints, Id) :-
-    random_between(1000000000, 9999999999, Candidate),
-    ( member(endpoint(_, Candidate, _), Endpoints) ->
-        fresh_endpoint_id(Endpoints, Id)
-    ; Id = Candidate
-    ).
 
 notify_node_target_stopped([], _).
 notify_node_target_stopped([node(_, remote_node(_, _, Writer))|Nodes], Target) :-
@@ -1601,11 +1549,30 @@ local_runtime_pid(Pid) :-
     actors:actor_thread(Pid, Thread),
     catch(thread_property(Thread, status(_)), _, fail).
 
+% Keep allocation and revocation atomic across callers. Never send while
+% holding the registry lock. Each handle is valid on just one connection.
 endpoint_for_target(Writer, Target, Id) :-
-    distribution_manager(Manager),
-    self(Caller),
-    manager_send(Manager,'$endpoint_request'(Writer, Target, Caller)),
-    receive({ '$endpoint_reply'(Manager, Writer, Target, Id) -> true }, []).
+    with_mutex('$distribution_return_endpoints',
+        ( return_endpoint(Writer, Existing, Target) -> Id = Existing
+        ; fresh_endpoint_id(Id),
+          assertz(return_endpoint(Writer, Id, Target))
+        )).
+
+forget_writer_endpoints(Writer) :-
+    integer(Writer),
+    with_mutex('$distribution_return_endpoints',
+               retractall(return_endpoint(Writer, _, _))).
+
+forget_target_endpoints(Target) :-
+    with_mutex('$distribution_return_endpoints',
+               retractall(return_endpoint(_, _, Target))).
+
+fresh_endpoint_id(Id) :-
+    random_between(1000000000, 9999999999, Candidate),
+    ( return_endpoint(_, Candidate, _) ->
+        fresh_endpoint_id(Id)
+    ; Id = Candidate
+    ).
 
 
                  /*******************************
