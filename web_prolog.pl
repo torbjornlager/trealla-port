@@ -673,7 +673,7 @@ relay_message(WS, '$transport_hello'(Version, IoAck, AnswerTerms, Profile, Sandb
     send_event(WS, transport_welcome(Version, Profile, Sandbox, AnswerTerms)),
     thread_send_message(Reader, '$transport_ready'(Relay)).
 relay_message(WS, '$peer_close'(Code, Reason)) :- !,
-    catch(ws_send(WS, close(Code, Reason)), _, true),
+    catch(ws_reply_close(WS, Code, Reason), _, true),
     true.
 relay_message(WS, '$ws_command'(Command, JSON)) :- !,
     self(Relay),

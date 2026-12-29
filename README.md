@@ -334,12 +334,41 @@ it does not use forced thread interruption.
 
 ## Native WebSocket transport
 
-`websocket.pl` is a plain Trealla Prolog implementation of the RFC 6455
-opening handshake and wire protocol. It has no Logtalk or foreign-code
-dependency. The client and standalone server have been tested in both
-directions against SWI-Prolog 10.1.3 using text (including Unicode), binary
-messages, 16-bit and 64-bit payload lengths, masking, and the closing
-handshake.
+The node owns the HTTP upgrade, authentication, Origin checks, subprotocol
+negotiation and Web Prolog messages. The frame reader and writer are selected
+once when a socket opens. The default `framing(prolog)` keeps the strict
+RFC 6455 length checks. Trealla 4.2.12 accepts a one-byte message encoded
+with a 16-bit length. Its reader does not expose that header to Prolog,
+so the node cannot enforce the same check after a native read.
+
+To try the native reader and writer on a loopback node, run the following
+goals in separate processes from this repository's root.
+
+```prolog
+?- use_module(web_prolog),
+   web_prolog_node(3060, [bind_address('127.0.0.1'),
+                          websocket_options([framing(native)])]).
+```
+
+```prolog
+?- use_module(web_prolog),
+   web_prolog_connect('ws://127.0.0.1:3060/ws', WS, [framing(native)]).
+```
+
+The same option works with `http_open_websocket/3`, `ws_open/3`,
+`ws_accept/4`, `websocket_server_accept/4` and the concurrent server.
+`framing(native)` requires the pinned engine's internal WebSocket stream
+predicates. `framing(auto)` opts into native framing when those predicates
+are available and uses Prolog otherwise. Neither mode retries a failed read
+or write with another implementation.
+
+For native framing, the connection limit bounds reassembled data in bytes
+before allocation. A smaller per-read limit is checked after reassembly,
+before delivery. A larger per-read limit cannot raise the connection cap.
+Set the allocation bound at open time. On the shared listener, the node
+applies the smaller of `max_ws_frame_bytes` and `max_payload_length`.
+The relay owns close replies. An empty peer close appears as `close(1005,'')`
+and `ws_reply_close/3` replies with an empty frame, omitting the reserved code.
 
 The API mirrors the useful subset of SWI's WebSocket library:
 
@@ -362,7 +391,7 @@ and the requested path:
 echo(WS, '/echo') :-
     ws_receive(WS, Message),
     ( Message = close(Code, Reason) ->
-        ws_send(WS, close(Code, Reason))
+        ws_reply_close(WS, Code, Reason)
     ; ws_send(WS, Message),
       echo(WS, '/echo')
     ).

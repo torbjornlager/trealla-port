@@ -295,10 +295,10 @@ receive_with_idle_limit(Clauses, IdleLimit) :-
                       on_timeout(throw('$resource_idle'))]).
 
 
-%!  run_call(+Pid, +Goal, +Template, +Offset, +Limit0, +Target1) is det.
+%!  run_call(+Pid, +Goal, +Template, +Offset, +Limit, +Target, +TimeLimit, +IdleLimit) is det.
 %
-%   Drive the paged enumeration of Goal. Builds mutable `count/1`,
-%   `target/1`, and page-count cells inside the catch frame.
+%   Each toplevel actor runs one query at a time. Reset its thread-local
+%   page state before enumeration so the current page survives backtracking.
 %
 %   `'$abort_goal'` is re-thrown unchanged so that session/3's outer
 %   catch can restart the actor in state s1.  `actor_exit` escapes to
@@ -563,8 +563,7 @@ remote_toplevel_route(Pid,remote_node(URL,_,Writer)) :-
 %   that sent `success(_, _, true)` for the previous page).  Options:
 %
 %     - limit(+N)
-%       Change the per-page limit from this batch onwards.  Applied
-%       via nb_setarg/3 on the mutable `count/1` cell.
+%       Change the per-page limit from this batch onwards.
 %     - target(+Pid)
 %       Switch the answer target from this batch onwards.
 

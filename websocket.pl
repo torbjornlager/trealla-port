@@ -7,6 +7,7 @@
       ws_receive/2,
       ws_receive/3,
       ws_close/3,
+      ws_reply_close/3,
       ws_accept/3,
       ws_accept/4,
       websocket_server/2,
@@ -17,6 +18,7 @@
       websocket_server_open/2,
       websocket_server_open/3,
       websocket_server_accept/3,
+      websocket_server_accept/4,
       websocket_server_close/1
     ]).
 
@@ -62,9 +64,9 @@ http_open_websocket(URL, WebSocket, Options) :-
     ws_url(URL, Scheme, Host, Port, Path),
     websocket_client_socket_options(Scheme, Options, SocketOptions),
     socket_client_open(Host:Port, Stream, SocketOptions),
-    catch(client_handshake(Stream, Scheme, Host, Port, Path, Options), Error,
-          ( close(Stream), throw(Error) )),
-    ws_open(Stream, WebSocket, [role(client)|Options]).
+    catch(( client_handshake(Stream, Scheme, Host, Port, Path, Options),
+            ws_open(Stream, WebSocket, [role(client)|Options]) ),
+          Error, ( close(Stream), throw(Error) )).
 
 %! ws_open(+Stream, -WebSocket, +Options) is det.
 %
@@ -72,16 +74,97 @@ http_open_websocket(URL, WebSocket, Options) :-
 %  outgoing frames are masked; `role(server)` means incoming frames must be
 %  masked. The default payload limit is 16 MiB.
 
-ws_open(Stream, ws(Stream, Role, Max), Options) :-
+%  framing(prolog) is the low-level default. framing(auto) selects native
+%  framing when available. framing(native) requires the stream primitives.
+
+ws_open(Stream, ws(Stream, Role, State), Options) :-
     option_value(role, Options, server, Role),
     ( memberchk(Role, [client,server]) -> true
     ; throw(error(domain_error(websocket_role, Role), ws_open/3))
     ),
     option_value(max_payload_length, Options, 16777216, Max),
-    integer(Max), Max >= 0.
+    ( integer(Max), Max >= 0 -> true
+    ; throw(error(domain_error(max_payload_length, Max), ws_open/3)) ),
+    option_value(framing, Options, prolog, Mode),
+    open_framing(Mode, Stream, Role, Max, State).
+
+% Keep the local upgrade, message terms and relay-owned close handshake.
+% Trealla 4.2.12's higher-level ws_receive replies to close itself and
+% substitutes 1000 for a missing status. Use its stream primitives here.
+open_framing(prolog, _, _, Max, Max) :- !.
+open_framing(auto, Stream, Role, Max, State) :- !,
+    ( native_framing -> open_framing(native, Stream, Role, Max, State)
+    ; State = Max ).
+open_framing(native, Stream, Role, Max, native(Max)) :- !,
+    ( native_framing -> '$ws_open'(Stream, Role, Max, null)
+    ; throw(error(existence_error(websocket_framing, native), ws_open/3)) ).
+open_framing(Mode, _, _, _, _) :-
+    throw(error(domain_error(websocket_framing, Mode), ws_open/3)).
+
+native_framing :-
+    predicate_property('$ws_open'(_,_,_,_), built_in),
+    predicate_property('$ws_write'(_,_,_,_), built_in),
+    predicate_property('$ws_read'(_,_,_,_), built_in).
+
+native_send(Stream, text(Text)) :- !,
+    ( atom(Text) -> true
+    ; packed_string(Text) -> true
+    ; throw(error(type_error(text, Text), ws_send/2)) ),
+    '$ws_write'(Stream, text, 0, Text).
+native_send(Stream, close(Code, Reason)) :- !,
+    close_payload(Code, Reason, _),
+    '$ws_write'(Stream, close, Code, Reason).
+native_send(Stream, binary(Bytes)) :- !,
+    must_be_bytes(Bytes), string_codes(Data, Bytes),
+    '$ws_write'(Stream, binary, 0, Data).
+native_send(Stream, Message) :-
+    ( Message = ping(Bytes) -> Op = ping
+    ; Message = pong(Bytes) -> Op = pong
+    ; throw(error(domain_error(websocket_message, Message), ws_send/2)) ),
+    control_payload(Bytes), string_codes(Data, Bytes),
+    '$ws_write'(Stream, Op, 0, Data).
+
+% Read into fresh variables even when the caller supplied a pattern.
+% The engine bounds the aggregate data size before allocating a buffer.
+native_receive(Stream, Max, Limit, Message) :-
+    catch('$ws_read'(Stream, Op, Code, Data),
+          error(resource_error(max_message_size), _),
+          protocol_error(message_limit(Max))),
+    ( Op == eof -> Message = end_of_file
+    ; Op == error -> ( Data == utf8 -> protocol_error(invalid_utf8)
+                     ; protocol_error(Data) )
+    ; Op == text ->
+        ( Limit < Max -> native_text_limit(Data, 0, Limit) ; true ),
+        atom_chars(Text, Data), Message = text(Text)
+    ; Op == binary ->
+        string_codes(Data, Bytes),
+        ( Limit < Max -> length(Bytes, N), check_limit(N, Limit) ; true ),
+        Message = binary(Bytes)
+    ; Op == close ->
+        ( Code == 1005 -> true ; native_text_limit(Data, 2, Limit) ),
+        atom_chars(Reason, Data), Message = close(Code, Reason)
+    ; length(Data, Size), check_limit(Size, Limit),
+      ( Op == ping -> '$ws_write'(Stream, pong, 0, Data) ; true ),
+      native_receive(Stream, Max, Limit, Message)
+    ).
+
+native_text_limit(Data, Offset, Limit) :-
+    string_codes(Data, Codes), utf8_encode(Codes, Bytes),
+    length(Bytes, N), Size is N + Offset, check_limit(Size, Limit).
+
+check_limit(Size, Limit) :-
+    ( Size =< Limit -> true ; protocol_error(payload_too_large(Size, Limit)) ).
+
+% 1005 represents an absent status and must never appear on the wire.
+ws_reply_close(ws(Stream, _, native(_)), 1005, '') :- !,
+    '$ws_write'(Stream, close, 0, []).
+ws_reply_close(WS, 1005, '') :- !, send_frame(WS, 8, []).
+ws_reply_close(WS, Code, Reason) :- ws_send(WS, close(Code, Reason)).
 
 %! ws_send(+WebSocket, +Message) is det.
 
+ws_send(ws(Stream, _, native(_)), Message) :- !,
+    native_send(Stream, Message).
 ws_send(WS, text(Text)) :- !,
     text_codes(Text, Codes), utf8_encode(Codes, Payload),
     send_frame(WS, 1, Payload).
@@ -105,6 +188,10 @@ ws_send(_, Message) :-
 ws_receive(WS, Message) :-
     ws_receive(WS, Message, []).
 
+ws_receive(ws(Stream, _, native(Max)), Message, Options) :- !,
+    option_value(max_payload_length, Options, Max, Requested),
+    Limit is min(Max, Requested),
+    native_receive(Stream, Max, Limit, Message).
 ws_receive(ws(Stream, Role, DefaultMax), Message, Options) :-
     option_value(max_payload_length, Options, DefaultMax, Max),
     receive_message(ws(Stream, Role, Max), none, [], Message).
@@ -117,6 +204,7 @@ ws_close(ws(Stream, Role, Max), Code, Reason) :-
 
 %! websocket_server_open(+Port, -Server) is det.
 %! websocket_server_accept(+Server, -WebSocket, -Path) is det.
+%! websocket_server_accept(+Server, -WebSocket, -Path, +Options) is det.
 %! websocket_server_close(+Server) is det.
 %
 %  Low-level standalone server API. Each accepted socket has completed its
@@ -129,11 +217,14 @@ websocket_server_open(Port, websocket_server(Socket), Options) :-
     websocket_server_socket_options(Options, SocketOptions),
     socket_server_open(Port, Socket, SocketOptions).
 
-websocket_server_accept(websocket_server(Socket), WebSocket, Path) :-
+websocket_server_accept(Server, WebSocket, Path) :-
+    websocket_server_accept(Server, WebSocket, Path, []).
+
+websocket_server_accept(websocket_server(Socket), WebSocket, Path, Options) :-
     socket_server_accept(Socket, _, Stream, [type(binary)]),
-    catch(server_handshake(Stream, Path), Error,
-          ( close(Stream), throw(Error) )),
-    ws_open(Stream, WebSocket, [role(server)]).
+    catch(( server_handshake(Stream, Path, Options),
+            ws_open(Stream, WebSocket, [role(server)|Options]) ),
+          Error, ( close(Stream), throw(Error) )).
 
 websocket_server_close(websocket_server(Socket)) :-
     socket_server_close(Socket).
@@ -195,7 +286,7 @@ websocket_serve_connection(Stream, Handler, Options) :-
           request_line(Request, Path),
           read_headers(Stream, Headers),
           server_handshake_response(Stream, Headers, Options),
-          ws_open(Stream, WebSocket, [role(server)]),
+          ws_open(Stream, WebSocket, [role(server)|Options]),
           call(Handler, WebSocket, Path)
         ),
         Error,
@@ -239,11 +330,11 @@ request_host(Scheme, Host, Port, Authority) :-
     ( websocket_default_port(Scheme, Port) -> Authority=Host
     ; format(atom(Authority), '~w:~w', [Host,Port]) ).
 
-server_handshake(Stream, Path) :-
+server_handshake(Stream, Path, Options) :-
     read_http_line(Stream, Request),
     request_line(Request, Path),
     read_headers(Stream, Headers),
-    server_handshake_response(Stream, Headers).
+    server_handshake_response(Stream, Headers, Options).
 
 %! ws_accept(+Stream, +Headers, -WebSocket) is det.
 %
@@ -256,7 +347,7 @@ ws_accept(Stream, Headers, WebSocket) :-
 
 ws_accept(Stream, Headers, WebSocket, Options) :-
     server_handshake_response(Stream, Headers, Options),
-    ws_open(Stream, WebSocket, [role(server)]).
+    ws_open(Stream, WebSocket, [role(server)|Options]).
 
 server_handshake_response(Stream, Headers) :-
     server_handshake_response(Stream, Headers, []).
@@ -742,20 +833,17 @@ copy_socket_option(Name, Options, Input, Output) :-
     ; Output = Input
     ).
 
-random_bytes(N, Bytes) :-
-    catch(open('/dev/urandom', read, Stream, [type(binary)]), _, fail), !,
-    read_n(Stream, N, Bytes), close(Stream).
-random_bytes(N, Bytes) :- random_bytes_fallback(N, Bytes).
-
-random_bytes_fallback(0, []) :- !.
-random_bytes_fallback(N, [B|Bs]) :-
-    B is random(256), N1 is N - 1, random_bytes_fallback(N1, Bs).
-
+random_bytes(N, Bytes) :- crypto_n_random_bytes(N, Bytes).
 
                  /*******************************
                  *       BASE64 AND SHA-1       *
                  *******************************/
 
+websocket_accept(Key, Accept) :-
+    predicate_property(sha_hash(_,_,_), built_in), !,
+    atom_concat(Key, '258EAFA5-E914-47DA-95CA-C5AB0DC85B11', Input),
+    atom_chars(Input, Chars), sha_hash(Chars, Digest, []),
+    base64_encode(Digest, Accept).
 websocket_accept(Key, Accept) :-
     atom_codes(Key, KeyCodes),
     atom_codes('258EAFA5-E914-47DA-95CA-C5AB0DC85B11', Guid),

@@ -1410,6 +1410,11 @@ forbidden_goal(Goal, Category) :- callable(Goal), functor(Goal,N,A), forbidden_p
 
 forbidden_pi('$actor_unpack'/1,private_helper).
 forbidden_pi('$actor_loop_send'/3,private_helper).
+forbidden_pi('$ws_open'/4,stream_io).
+forbidden_pi('$ws_read'/4,stream_io).
+forbidden_pi('$ws_write'/4,stream_io).
+forbidden_pi('$ws_linger'/2,stream_io).
+forbidden_pi('$ws_state'/5,stream_io).
 forbidden_pi(open/3,stream_io). forbidden_pi(open/4,stream_io).
 forbidden_pi(close/1,stream_io). forbidden_pi(close/2,stream_io).
 forbidden_pi(current_input/1,stream_io). forbidden_pi(current_output/1,stream_io).

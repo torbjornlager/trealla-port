@@ -262,7 +262,7 @@ browser_io_state_vectors :-
 
 trealla_client_test(Port) :-
     format(atom(URL), 'ws://127.0.0.1:~w/echo', [Port]),
-    http_open_websocket(URL, WS, []),
+    http_open_websocket(URL, WS, [framing(auto)]),
     ws_send(WS, ping([112,105,110,103])),
     ws_send(WS, text('Trealla says: hållå € 😀')),
     ws_receive(WS, text(Reply)),
@@ -283,7 +283,7 @@ trealla_server_once(Port, ReadyFile) :-
     ; setup_call_cleanup(open(ReadyFile, write, Ready),
                          write(Ready, ready), close(Ready))
     ),
-    websocket_server_accept(Server, WS, '/echo'),
+    websocket_server_accept(Server, WS, '/echo', [framing(auto)]),
     ws_receive(WS, First), ws_send(WS, First),
     ws_receive(WS, Second), ws_send(WS, Second),
     ws_receive(WS, Third), ws_send(WS, Third),

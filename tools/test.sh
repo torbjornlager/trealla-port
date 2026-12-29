@@ -336,6 +336,8 @@ run_unit() {
     run_tpl_goal "controlled source URI policy" "run_test_group(source_policy)"
     run_tpl_goal "IP/CIDR and trusted-proxy policy" "run_test_group(ip_policy)"
     run_tpl_goal "node lifecycle" "run_test_group(lifecycle)"
+    run_with_timeout "WebSocket stream framing and limits" \
+        "$TPL" -g "(consult('$ROOT/websocket_framing_tests.pl'),websocket_framing_tests:run->halt(0);halt(1))"
     run_with_timeout "WebSocket and protocol vectors" \
         "$TPL" -g "(catch((consult('$ROOT/websocket_tests.pl'),websocket_tests),_,fail)->halt(0);halt(1))"
 }
