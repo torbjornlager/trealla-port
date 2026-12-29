@@ -4,12 +4,26 @@
 // Compile the original translation unit once, unchanged, in this object.
 #include "bif_websocket.c"
 
+static int wp_message_too_large(query *q, ws_state *ws, uint64_t total)
+{
+    ws->broken = true;
+    cell size;
+    make_uint(&size, total);
+    throw_error(q, &size, q->st.cur_ctx, "resource_error", "max_message_size");
+    return WS_STOP;
+}
+
 // Prefetch through the next final data or control header. Leave it in place
 // for the ordinary reader. Only non-final frames need to be assembled here:
 // the ordinary reader would otherwise hide the following continuation header.
 static int wp_prefetch(query *q, stream *str, ws_state *ws, uint64_t limit,
                        const char **error)
 {
+    // A replacement reader can lower the limit while the peer is idle.
+    // Check completed fragments before touching the next header or control.
+    if (ws->msg_len > limit && !ws->broken)
+        return wp_message_too_large(q, ws, ws->msg_len);
+
     while (!ws->broken) {
         while (ws->hdr_len < ws_header_len(ws)) {
             size_t got;
@@ -39,13 +53,8 @@ static int wp_prefetch(query *q, stream *str, ws_state *ws, uint64_t limit,
             return WS_OK;
 
         uint64_t total = ws->msg_len + ws->len;
-        if (total > limit || total > ws->max_size || total >= SIZE_MAX) {
-            ws->broken = true;
-            cell size;
-            make_uint(&size, total);
-            throw_error(q, &size, q->st.cur_ctx, "resource_error", "max_message_size");
-            return WS_STOP;
-        }
+        if (total > limit || total > ws->max_size || total >= SIZE_MAX)
+            return wp_message_too_large(q, ws, total);
         if (ws->fin)
             return WS_OK;
 

@@ -87,7 +87,8 @@ ws_open(Stream, ws(Stream, Role, State), Options) :-
     ( integer(Max), Max >= 0 -> true
     ; throw(error(domain_error(max_payload_length, Max), ws_open/3)) ),
     option_value(framing, Options, prolog, Mode),
-    open_framing(Mode, Stream, Role, Max, State).
+    open_framing(Mode, Stream, Role, Max, State),
+    ( integer(State) -> reset_input(Stream) ; true ).
 
 % Keep the local upgrade, message terms and relay-owned close handshake.
 % Trealla 4.2.12's higher-level ws_receive replies to close itself and
@@ -158,9 +159,16 @@ native_receive(Stream, Max, Limit, Message) :-
       native_receive(Stream, Max, Limit, Message)
     ).
 
+% Native text and close reasons are already packed UTF-8. Count their
+% wire bytes directly. A close status contributes two more bytes.
+:- if(predicate_property('$byte_length'(_,_), built_in)).
+native_text_limit(Data, Offset, Limit) :-
+    '$byte_length'(Data, N), Size is N + Offset, check_limit(Size, Limit).
+:- else.
 native_text_limit(Data, Offset, Limit) :-
     string_codes(Data, Codes), utf8_encode(Codes, Bytes),
     length(Bytes, N), Size is N + Offset, check_limit(Size, Limit).
+:- endif.
 
 check_limit(Size, Limit) :-
     ( Size =< Limit -> true ; protocol_error(payload_too_large(Size, Limit)) ).
@@ -208,12 +216,14 @@ ws_receive(ws(Stream, _, native(Max)), Message, Options) :- !,
     native_receive(Stream, Max, Limit, Message).
 ws_receive(ws(Stream, Role, DefaultMax), Message, Options) :-
     option_value(max_payload_length, Options, DefaultMax, Max),
-    receive_message(ws(Stream, Role, Max), none, [], Message).
+    Limit is min(DefaultMax, Max),
+    prolog_receive(ws(Stream, Role, Limit), Message).
 
 %! ws_close(+WebSocket, +Code, +Reason) is det.
 
 ws_close(ws(Stream, Role, Max), Code, Reason) :-
     catch(ws_send(ws(Stream, Role, Max), close(Code, Reason)), _, true),
+    ( integer(Max) -> forget_input(Stream) ; true ),
     close(Stream).
 
 %! websocket_server_open(+Port, -Server) is det.
@@ -301,7 +311,7 @@ websocket_serve_connection(Stream, Handler, Options) :-
           read_headers(Stream, Headers),
           server_handshake_response(Stream, Headers, Options),
           ws_open(Stream, WebSocket, [role(server)|Options]),
-          call(Handler, WebSocket, Path)
+          setup_call_cleanup(true, call(Handler, WebSocket, Path), forget_input(Stream))
         ),
         Error,
         format(user_error, 'websocket: connection error: ~q~n', [Error])
@@ -597,18 +607,157 @@ write_length(Stream, Mask, Length) :-
     ; throw(error(domain_error(websocket_payload_length, Length), ws_send/2))
     ).
 
+% Stock 4.2.12 supports binary memory streams and length-aware block I/O.
+% Keep the legacy byte reader for older engines.
+:- if(predicate_property('$byte_length'(_,_), built_in)).
+
+:- dynamic(ws_reader/1).
+:- dynamic(ws_bytes/2).
+:- dynamic(ws_fragment/3).
+:- dynamic(ws_piece/2).
+:- catch(mutex_create(_, [alias('$ws_readers')]),
+         error(permission_error(create, mutex, '$ws_readers'), _), true).
+
+% Serialize only the reservation. A second reader (including another task
+% on the same thread) must fail immediately while the first waits for I/O.
+reserve_reader(S) :-
+    with_mutex('$ws_readers',
+        ( ws_reader(S) -> throw(error(permission_error(input,busy_stream,S), ws_receive/2))
+        ; assertz(ws_reader(S)) )).
+
+% A closed stream number can be reused. Clear its old input on open,
+% but never disturb an active reader.
+reset_input(S) :-
+    setup_call_cleanup(reserve_reader(S), forget_input(S), retractall(ws_reader(S))).
+
+forget_input(S) :-
+    retractall(ws_bytes(S,_)),
+    retractall(ws_fragment(S,_,_)),
+    retractall(ws_piece(S,_)).
+
+% A file reader may interleave ws_receive with raw peeks. Keep the exact
+% byte reader there. Trealla sockets are non-repositionable update streams.
+prolog_receive(ws(S,Role,Max), Message) :-
+    ( stream_property(S, mode(update)), \+ stream_property(S, reposition(true))
+    -> setup_call_cleanup(reserve_reader(S),
+           once(buffered_receive(ws(S,Role,Max), Message)),
+           retractall(ws_reader(S)))
+    ; receive_message(ws(S,Role,Max), none, [], Message) ).
+
+% Wait outside sig_atomic. On a nonblocking socket '$bread' with count zero
+% takes a single available block (up to 1024 bytes), including the peek.
+% Keep it until the frame commits, even if the reading task is cancelled.
+% read_string on a binary memory stream maps each octet to one character.
+next_block(S, Block) :-
+    peek_byte(S, First), First >= 0,
+    sig_atomic((
+        '$bread'(S, 0, Raw), '$byte_length'(Raw, N),
+        setup_call_cleanup(open_string(Raw, T),
+            (set_stream(T, type(binary)), read_string(T, N, Block)), close(T)),
+        assertz(ws_bytes(S,Block))
+    )).
+
+% On takeover replay just the unfinished frame. A smaller per-read limit
+% also applies to the data fragments that have already committed.
+buffered_receive(WS, Message) :-
+    WS = ws(S,Role,Max),
+    ( ws_fragment(S,Kind,Total) -> Fragment=fragment(Kind)
+    ; Fragment=none, Total=0 ),
+    ( Total > Max -> protocol_error(message_limit(Max)) ; true ),
+    findall(B, ws_bytes(S,B), Saved),
+    ( frame_input(S, Saved, Input)
+    -> wire_part(S, 2, Input, [B0,B1], After),
+       frame_header(B0,B1,Role,Fin,Opcode,Masked,Tag),
+       wire_length(S, Tag, After, N, Body),
+       ( N > Max -> protocol_error(payload_too_large) ; true ),
+       Size is Total+N,
+       validate_frame(Opcode, Fin, N, Fragment, Size, Max),
+       Count is N + 4*Masked,
+       wire_part(S, Count, Body, Bytes, Rest),
+       ( Masked == 1 -> Bytes=[A,B2,C,D|Wire], unmask(Wire,A,B2,C,D,Payload)
+       ; Payload=Bytes ),
+       deliver_frame(WS,Fin,Opcode,Payload,Rest,Size,Fragment,Message)
+    ; sig_atomic(forget_input(S)), Message=end_of_file ).
+
+frame_input(S, [], [First]) :- next_block(S,First).
+frame_input(_, [B|Bs], [B|Bs]).
+
+validate_frame(Op, Fin, N, _, _, _) :- Op >= 8, !,
+    ( Fin==1, N=<125 -> true ; protocol_error(control_frame) ).
+validate_frame(Op, _, _, Fragment, Size, Max) :-
+    ( Op==0, Fragment==none -> protocol_error(continuation)
+    ; Op\==0, Fragment\==none -> protocol_error(fragment(Op,Fragment))
+    ; true ),
+    ( Size > Max -> protocol_error(message_limit(Max)) ; true ).
+
+wire_length(_, Tag, Blocks, Tag, Blocks) :- Tag<126, !.
+wire_length(S, Tag, Blocks, N, Body) :-
+    ( Tag==126 -> Count=2 ; Count=8 ),
+    wire_part(S, Count, Blocks, Bytes, Body),
+    uint_bytes(Bytes, 0, N),
+    check_length(Tag, N).
+
+uint_bytes([], N, N).
+uint_bytes([B|Bs], V, N) :- V1 is (V << 8) \/ B, uint_bytes(Bs,V1,N).
+
+% Split only the last block. Never concatenate a growing payload prefix.
+wire_part(_, 0, Blocks, [], Blocks) :- !.
+wire_part(S, N, [], Bytes, Rest) :- !,
+    ( next_block(S,B) -> wire_part(S,N,[B],Bytes,Rest)
+    ; protocol_error(unexpected_eof) ).
+wire_part(S, N, [B|Bs], Bytes, Rest) :-
+    string_length(B,L),
+    ( L==N -> string_codes(B,Bytes), Rest=Bs
+    ; L>N ->
+        Left is L-N,
+        sub_string(B,0,N,Left,Head), sub_string(B,N,Left,0,Tail),
+        string_codes(Head,Bytes), Rest=[Tail|Bs]
+    ; Need is N-L, string_codes(B,Prefix),
+      wire_part(S,Need,Bs,More,Rest), append(Prefix,More,Bytes) ).
+
+unmask([],_,_,_,_,[]).
+unmask([B|Bs],K,A,C,D,[M|Ms]) :-
+    M is xor(B,K), unmask(Bs,A,C,D,K,Ms).
+
+% Only the final block can extend into the next frame.
+commit_input(S, Rest) :-
+    retractall(ws_bytes(S,_)),
+    ( Rest=[B] -> assertz(ws_bytes(S,B)) ; Rest=[] ).
+
+deliver_frame(WS,Fin,Op,Payload,Rest,Size,Frag,Message) :-
+    WS=ws(S,_,_),
+    ( Op >= 9 ->
+        sig_atomic((commit_input(S,Rest), (Op==9 -> ws_send(WS,pong(Payload)) ; true))),
+        buffered_receive(WS,Message)
+    ; Fin==0 ->
+        ( Frag==none -> Kind=Op ; Frag=fragment(Kind) ),
+        string_codes(Piece,Payload),
+        sig_atomic((commit_input(S,Rest), retractall(ws_fragment(S,_,_)),
+                    assertz(ws_fragment(S,Kind,Size)),
+                    ( Payload=[] -> true ; assertz(ws_piece(S,Piece)) ))),
+        buffered_receive(WS,Message)
+    ; ( Op==8 -> parse_close_payload(Payload,Result)
+      ; Frag==none -> complete_message(Op,Payload,Result)
+      ; Frag=fragment(Kind),
+        findall(Part,(ws_piece(S,P),string_codes(P,Part)),Parts),
+        append(Parts,[Payload],Ordered), append(Ordered,All),
+        complete_message(Kind,All,Result) ),
+      sig_atomic((commit_input(S,Rest), retractall(ws_fragment(S,_,_)), retractall(ws_piece(S,_)))),
+      Message=Result ).
+
+:- else.
+
+reset_input(_).
+forget_input(_).
+prolog_receive(WS, Message) :- receive_message(WS, none, [], Message).
+
+:- endif.
+
 read_frame(ws(Stream, Role, Max), Fin, Opcode, Payload) :-
     get_byte(Stream, B0),
     ( B0 =:= -1 -> Fin = eof, Opcode = eof, Payload = []
     ; get_required_byte(Stream, B1),
-      ( B0 /\ 112 =:= 0 -> true
-      ; protocol_error(reserved_bits) ),
-      Fin is (B0 >> 7) /\ 1,
-      Opcode is B0 /\ 15,
-      valid_opcode(Opcode),
-      Masked is (B1 >> 7) /\ 1,
-      validate_mask(Role, Masked),
-      Len0 is B1 /\ 127,
+      frame_header(B0,B1,Role,Fin,Opcode,Masked,Len0),
       read_length(Stream, Len0, Length),
       ( Length =< Max -> true ; protocol_error(payload_too_large(Length, Max)) ),
       ( Opcode >= 8, (Fin =\= 1 ; Length > 125) -> protocol_error(control_frame)
@@ -618,19 +767,9 @@ read_frame(ws(Stream, Role, Max), Fin, Opcode, Payload) :-
       ( Key == [] -> Payload = Wire ; mask_bytes(Wire, Key, 0, Payload) )
     ).
 
-valid_opcode(O) :- memberchk(O, [0,1,2,8,9,10]), !.
-valid_opcode(O) :- protocol_error(opcode(O)).
-
-validate_mask(server, 1) :- !.
-validate_mask(client, 0) :- !.
-validate_mask(Role, Masked) :- protocol_error(mask(Role, Masked)).
-
-read_length(Stream, 126, Length) :- !, read_uint(Stream, 2, Length),
-    ( Length >= 126 -> true ; protocol_error(non_minimal_length) ).
-read_length(Stream, 127, Length) :- !, read_uint(Stream, 8, Length),
-    ( Length >= 65536, Length < 9223372036854775808 -> true
-    ; protocol_error(invalid_64_bit_length) ).
-read_length(_, Length, Length).
+read_length(Stream, 126, N) :- !, read_uint(Stream, 2, N), check_length(126,N).
+read_length(Stream, 127, N) :- !, read_uint(Stream, 8, N), check_length(127,N).
+read_length(_, N, N).
 
 receive_message(WS, Fragment, Acc, Message) :-
     read_frame(WS, Fin, Opcode, Payload),
@@ -659,6 +798,29 @@ receive_frame(Fin, 0, Payload, WS, fragment(Opcode), Acc0, Message) :- !,
     ).
 receive_frame(_, Opcode, _, _, Fragment, _, _) :-
     protocol_error(fragment(Opcode, Fragment)).
+
+frame_header(B0, B1, Role, Fin, Opcode, Masked, Len0) :-
+    ( B0 /\ 112 =:= 0 -> true
+    ; protocol_error(reserved_bits) ),
+    Fin is (B0 >> 7) /\ 1,
+    Opcode is B0 /\ 15,
+    valid_opcode(Opcode),
+    Masked is (B1 >> 7) /\ 1,
+    validate_mask(Role, Masked),
+    Len0 is B1 /\ 127.
+
+valid_opcode(O) :- memberchk(O, [0,1,2,8,9,10]), !.
+valid_opcode(O) :- protocol_error(opcode(O)).
+
+validate_mask(server, 1) :- !.
+validate_mask(client, 0) :- !.
+validate_mask(Role, Masked) :- protocol_error(mask(Role, Masked)).
+
+check_length(126, Length) :- !,
+    ( Length >= 126 -> true ; protocol_error(non_minimal_length) ).
+check_length(127, Length) :-
+    ( Length >= 65536, Length < 9223372036854775808 -> true
+    ; protocol_error(invalid_64_bit_length) ).
 
 complete_message(1, Payload, text(Text)) :-
     utf8_decode(Payload, Codes), atom_codes(Text, Codes).
