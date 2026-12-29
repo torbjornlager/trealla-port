@@ -1,2 +1,4 @@
 # Auto detect text files and perform LF normalization
 * text=auto
+# A unified diff prefixes unchanged lines (including tabs and blanks) with a space.
+tools/websocket-v4.2.12.patch whitespace=-blank-at-eol,-space-before-tab

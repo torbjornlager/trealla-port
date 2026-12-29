@@ -19,6 +19,7 @@ the cross-runtime test commands documented in README.md.
 websocket_tests :-
     canonical_host_vector,
     handshake_vector,
+    client_framing_vectors,
     optional_subprotocol_vectors,
     utf8_vector,
     close_vector,
@@ -36,6 +37,33 @@ websocket_tests :-
     multiline_quoted_source_vector,
     browser_io_state_vectors,
     format('WebSocket unit tests: ok~n').
+
+% A real upgrade checks both the Web Prolog default and caller precedence.
+client_framing_vectors :-
+    ( predicate_property('$wp_ws_read'(_,_,_,_,_), built_in)
+    -> Default = native(64) ; Default = 64 ),
+    client_framing([], Default),
+    client_framing([framing(prolog)], 64).
+
+client_framing(Options, Expected) :-
+    setup_call_cleanup(websocket_server_open('127.0.0.1':Port, Server),
+        ( thread_create(framing_peer(Server), Peer, []),
+          format(atom(URL), 'ws://127.0.0.1:~w/ws', [Port]),
+          setup_call_cleanup(
+              web_prolog_connect(URL, ws(Stream,client,State),
+                                 [max_payload_length(64)|Options]),
+              ( WS = ws(Stream,client,State),
+                ws_send(WS, close(1000, done)),
+                ws_receive(WS, close(1000, done)) ),
+              close(Stream)),
+          thread_join(Peer, true),
+          State == Expected ),
+        websocket_server_close(Server)).
+
+framing_peer(Server) :-
+    setup_call_cleanup(websocket_server_accept(Server, WS, '/ws'),
+        ( ws_receive(WS, close(1000,done)), ws_reply_close(WS, 1000, done) ),
+        ( WS = ws(Stream,_,_), close(Stream) )).
 
 handshake_vector :-
     websocket:websocket_accept('dGhlIHNhbXBsZSBub25jZQ==', Accept),

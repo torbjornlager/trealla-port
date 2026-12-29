@@ -1589,6 +1589,7 @@ t48 :-
     caught_sandbox(sandbox_prepare_goal(blacklist, actor, user,
                                         open(secret, read, _), _)),
     forall(member(FrameGoal, ['$ws_open'(_,_,_,_), '$ws_read'(_,_,_,_),
+                              '$wp_ws_read'(_,_,_,_,_),
                               '$ws_write'(_,_,_,_), '$ws_state'(_,_,_,_,_),
                               '$ws_linger'(_,_)]),
            caught_sandbox(sandbox_prepare_goal(blacklist, actor, user, FrameGoal, _))),

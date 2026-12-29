@@ -1,0 +1,98 @@
+--- a/library/tmp/wp_websocket.c
++++ b/library/tmp/wp_websocket.c
+@@ -411,7 +411,7 @@
+ 
+ // The next control frame or whole data message.
+ 
+-static int ws_next(query *q, stream *str, ws_state *ws, ws_result *res)
++static int ws_next(query *q, stream *str, ws_state *ws, ws_result *res, const uint64_t *limit)
+ {
+ 	if (ws->broken)
+ 		return WS_EOF;
+@@ -448,10 +448,27 @@
+ 				return WS_OK;
+ 			}
+ 
++			// Web Prolog checks every wire header, including hidden continuations.
++			if (limit) {
++				unsigned tag = ws->hdr[1] & 0x7f;
++
++				if ((tag == 126) && (ws->len < 126))
++					res->why = "non_minimal_length";
++				else if ((tag == 127) && (ws->len < 65536))
++					res->why = "invalid_64_bit_length";
++				else if (ws->len > *limit)
++					res->why = "payload_too_large";
++
++				if (res->why) {
++					ws->broken = true;
++					return WS_OK;
++				}
++			}
++
+ 			if (!(ws->opcode & 0x8)) {
+ 				uint64_t total = ws->msg_len + ws->len;
+ 
+-				if ((total > ws->max_size) || (total >= SIZE_MAX)) {
++				if ((limit && (total > *limit)) || (total > ws->max_size) || (total >= SIZE_MAX)) {
+ 					ws->broken = true;
+ 					cell tmp;
+ 					make_uint(&tmp, total);
+@@ -580,12 +597,22 @@
+ // '$ws_read'(+S, -Opcode, -Code, -Data): the next message. Opcode is text, binary, ping, pong or close (Code
+ // its code, else 0), eof at the end of input, or error with Data why it broke the protocol.
+ 
+-static bool bif_sys_ws_read_4(query *q)
++static bool ws_read_message(query *q, bool strict)
+ {
+ 	GET_FIRST_ARG(pstr,stream_or_alias);
+ 	GET_NEXT_ARG(p1,var);
+ 	GET_NEXT_ARG(p2,var);
+ 	GET_NEXT_ARG(p3,var);
++	uint64_t limit = 0;
++
++	if (strict) {
++		GET_NEXT_ARG(max,integer);
++		if (!is_smallint(max) || (get_smallint(max) < 0))
++			return throw_error(q, max, max_ctx, "domain_error", "max_message_size");
++
++		limit = get_smallint(max);
++	}
++
+ 	stream *str;
+ 	ws_state *ws = ws_get(q, pstr, pstr_ctx, &str, false);
+ 
+@@ -607,7 +634,7 @@
+ 	}
+ 
+ 	ws_result res = {0};
+-	int st = ws_next(q, str, ws, &res);
++	int st = ws_next(q, str, ws, &res, strict ? &limit : NULL);
+ 
+ 	if ((st == WS_STOP) && !q->did_throw && q->is_task) {
+ 		ws_park(q, ws);						// on the read, which it takes up again
+@@ -663,6 +690,16 @@
+ 		&& unify(q, p3, p3_ctx, &data, q->st.cur_ctx);
+ 	unshare_cell(&data);
+ 	return ok;
++}
++
++static bool bif_sys_ws_read_4(query *q)
++{
++	return ws_read_message(q, false);
++}
++
++static bool bif_wp_ws_read_5(query *q)
++{
++	return ws_read_message(q, true);
+ }
+ 
+ // '$ws_linger'(+S, -Done): once a read error leaves the peer's bytes unread, closing answers them with a reset,
+@@ -1192,6 +1229,7 @@
+ builtins g_websocket_bifs[] =
+ {
+ 	{"$ws_open", 4, bif_sys_ws_open_4, "+stream,+atom,+integer,+atom", false, false, BLAH},
++	{"$wp_ws_read", 5, bif_wp_ws_read_5, "+stream,-atom,-integer,-string,+integer", false, false, BLAH},
+ 	{"$ws_read", 4, bif_sys_ws_read_4, "+stream,-atom,-integer,-string", false, false, BLAH},
+ 	{"$ws_write", 4, bif_sys_ws_write_4, "+stream,+atom,+integer,+string", false, false, BLAH},
+ 	{"$ws_state", 5, bif_sys_ws_state_5, "+stream,-atom,-atom,-boolean,-boolean", false, false, BLAH},

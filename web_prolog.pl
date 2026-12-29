@@ -141,7 +141,8 @@ web_prolog_node(Port, Options) :-
     configure_shared_db(SharedDBFiles),
     configure_node_url(Port, Options, PublicURL),
     public_url_options(Options, PublicURL, NodeOptions),
-    option(websocket_options(WSOptions), NodeOptions, []),
+    option(websocket_options(Overrides), NodeOptions, []),
+    append(Overrides, [framing(auto)], WSOptions),
     node(Port, web_prolog_handler(Profile, Sandbox),
          [websocket_options([optional_subprotocols(['web-prolog-sync-spawn-v1','web-prolog-sync-v1'])|WSOptions])|NodeOptions]).
 
@@ -310,8 +311,9 @@ web_prolog_connect(URL, Connection) :-
 web_prolog_connect(URL, Connection, Options) :-
     protocol_version(Version),
     format(atom(VersionAtom), '~w', [Version]),
+    append(Options, [framing(auto)], WSOptions),
     http_open_websocket(URL, Connection,
-                        [header('X-Web-Prolog-Protocol', VersionAtom)|Options]).
+                        [header('X-Web-Prolog-Protocol', VersionAtom)|WSOptions]).
 
 %! web_prolog_send(+Connection, +JSON) is det.
 %! web_prolog_receive(+Connection, -JSON) is det.

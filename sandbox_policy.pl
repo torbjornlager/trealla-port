@@ -1412,6 +1412,7 @@ forbidden_pi('$actor_unpack'/1,private_helper).
 forbidden_pi('$actor_loop_send'/3,private_helper).
 forbidden_pi('$ws_open'/4,stream_io).
 forbidden_pi('$ws_read'/4,stream_io).
+forbidden_pi('$wp_ws_read'/5,stream_io).
 forbidden_pi('$ws_write'/4,stream_io).
 forbidden_pi('$ws_linger'/2,stream_io).
 forbidden_pi('$ws_state'/5,stream_io).

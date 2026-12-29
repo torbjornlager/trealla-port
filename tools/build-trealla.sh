@@ -26,10 +26,10 @@ if [ ! -d "$TREALLA_BUILD_DIR/.git" ]; then
         https://github.com/trealla-prolog/trealla-prolog.git "$TREALLA_BUILD_DIR"
 fi
 
-case "$TREALLA_TLS" in
-    0) make -C "$TREALLA_BUILD_DIR" -j"$BUILD_JOBS" NOSSL=1 ;;
-    1) make -C "$TREALLA_BUILD_DIR" -j"$BUILD_JOBS" ;;
-esac
+export TREALLA_VERSION
+set -- -j"$BUILD_JOBS"
+if [ "$TREALLA_TLS" = 0 ]; then set -- "$@" NOSSL=1; fi
+sh "$ROOT/tools/make-trealla.sh" "$TREALLA_BUILD_DIR" "$@"
 
 TPL_PATH="$TREALLA_BUILD_DIR/tpl"
 VERSION_TERM=$(

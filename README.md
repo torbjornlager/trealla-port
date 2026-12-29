@@ -334,39 +334,51 @@ it does not use forced thread interruption.
 
 ## Native WebSocket transport
 
-The node owns the HTTP upgrade, authentication, Origin checks, subprotocol
-negotiation and Web Prolog messages. The frame reader and writer are selected
-once when a socket opens. The default `framing(prolog)` keeps the strict
-RFC 6455 length checks. Trealla 4.2.12 accepts a one-byte message encoded
-with a 16-bit length. Its reader does not expose that header to Prolog,
-so the node cannot enforce the same check after a native read.
+Web Prolog servers and clients default to `framing(auto)`. On a node built
+with [tools/build-trealla.sh](tools/build-trealla.sh) or the Dockerfile this
+selects native frame I/O. With stock Trealla 4.2.12 and earlier engines it
+keeps the Prolog transport. The choice is made once at open time. No failed
+operation is retried using a different reader or writer.
 
-To try the native reader and writer on a loopback node, run the following
-goals in separate processes from this repository's root.
+The node still owns the HTTP upgrade, access checks, subprotocol selection,
+Web Prolog messages and close handling. Stock Trealla 4.2.12 accepts a
+one-byte message encoded with a 16-bit length. Once its reader returns,
+Prolog can no longer inspect the frame headers or the lengths of individual
+continuations.
+
+The [build helper](tools/make-trealla.sh) checks the source file identity
+and applies a [local patch](tools/websocket-v4.2.12.patch) to a generated
+copy of the pinned framing code. The resulting executable adds
+`'$wp_ws_read'/5`. It rejects nonminimal lengths in every frame and checks
+the per-read limit before reading the payload. The ordinary `'$ws_read'/4`
+entry point retains its upstream behavior. The checkout's tracked sources
+are unchanged. Recheck the patch and the frame tests when updating Trealla.
+Versions other than the pinned release build without the extra reader.
+
+To force Prolog framing, use these options in the server and client processes.
 
 ```prolog
 ?- use_module(web_prolog),
    web_prolog_node(3060, [bind_address('127.0.0.1'),
-                          websocket_options([framing(native)])]).
+                          websocket_options([framing(prolog)])]).
 ```
 
 ```prolog
 ?- use_module(web_prolog),
-   web_prolog_connect('ws://127.0.0.1:3060/ws', WS, [framing(native)]).
+   web_prolog_connect('ws://127.0.0.1:3060/ws', WS, [framing(prolog)]).
 ```
 
-The same option works with `http_open_websocket/3`, `ws_open/3`,
-`ws_accept/4`, `websocket_server_accept/4` and the concurrent server.
-`framing(native)` requires the pinned engine's internal WebSocket stream
-predicates. `framing(auto)` opts into native framing when those predicates
-are available and uses Prolog otherwise. Neither mode retries a failed read
-or write with another implementation.
+Low-level callers of `http_open_websocket/3`, `ws_open/3`, `ws_accept/4`,
+`websocket_server_accept/4` and the standalone server retain their Prolog
+default. Pass `framing(auto)` for the node's selection policy.
+Explicit `framing(native)` requires native support and also permits the
+stock reader with its more permissive length handling.
 
-For native framing, the connection limit bounds reassembled data in bytes
-before allocation. A smaller per-read limit is checked after reassembly,
-before delivery. A larger per-read limit cannot raise the connection cap.
-Set the allocation bound at open time. On the shared listener, the node
-applies the smaller of `max_ws_frame_bytes` and `max_payload_length`.
+Native connections cap reassembled data in bytes at open time. A per-read
+limit can lower this cap. On stock native framing the additional limit is
+checked after reassembly, before delivery. The shared listener applies the
+smaller of `max_ws_frame_bytes` and `max_payload_length`.
+
 The relay owns close replies. An empty peer close appears as `close(1005,'')`
 and `ws_reply_close/3` replies with an empty frame, omitting the reserved code.
 

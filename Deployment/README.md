@@ -28,6 +28,11 @@ source files copied into every actor namespace. Actor-local source shadows a
 shared predicate of the same name and arity, matching the SWI node. The legacy
 `WP_SHARED_DB_FILE` plus `WP_SHARED_DB_OVERLAY_FILE` pair is also accepted.
 
+The pinned image includes the [Web Prolog native frame reader](../README.md#native-websocket-transport).
+Its build checks for the extra predicate before packaging the executable.
+Rebuilding from another Trealla release selects the Prolog fallback unless
+the checked reader is available.
+
 ## Local smoke test
 
 Run the complete build and proxy test:

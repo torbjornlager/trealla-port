@@ -5,11 +5,34 @@
 
 run :-
     vectors(prolog),
-    rejected(prolog, client, 16, [129,126,0,1,65], []),
-    ( predicate_property('$ws_open'(_,_,_,_), built_in)
-    -> vectors(native), pair(activation(native))
+    canonical_lengths(prolog),
+    canonical_lengths(auto),
+    ( predicate_property('$ws_open'(_,_,_,_), built_in) -> vectors(native) ; true ),
+    ( predicate_property('$wp_ws_read'(_,_,_,_,_), built_in)
+    -> canonical_lengths(native), pair(activation(native)),
+       early_limit([129,3], payload_too_large),
+       early_limit([1,2,65,66,128,1], message_limit(2)),
+       early_limit([138,3], payload_too_large)
     ; pair(activation(prolog)) ),
     writeln('WebSocket framing and message limits: ok').
+
+% Only the header of the offending frame is sent. A reader that waits for
+% payload bytes would report unexpected_eof instead of the limit error.
+early_limit(Bytes, Expected) :-
+    catch(pair(read_wire(auto, client, 16, Bytes, [max_payload_length(2)], _)),
+          error(websocket_protocol_error(Reason), _), Caught = Reason),
+    Caught == Expected.
+
+% Each invalid frame is complete and otherwise valid. Reject even when
+% the nonminimal header is hidden inside a fragmented message.
+canonical_lengths(Mode) :-
+    rejected(Mode, client, 16, [129,126,0,1,65], []),
+    rejected(Mode, server, 16, [129,254,0,1,0,0,0,0,65], []),
+    rejected(Mode, client, 16, [130,127,0,0,0,0,0,0,0,1,65], []),
+    rejected(Mode, server, 16, [130,255,0,0,0,0,0,0,0,1,0,0,0,0,65], []),
+    rejected(Mode, client, 16, [1,1,65,128,126,0,1,66], []),
+    rejected(Mode, client, 16, [1,1,65,138,126,0,0,128,1,66], []),
+    rejected(Mode, client, 16, [136,126,0,0], []).
 
 vectors(Mode) :-
     pair(upgrade(Mode)),

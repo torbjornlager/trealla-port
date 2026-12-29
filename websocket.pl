@@ -74,8 +74,9 @@ http_open_websocket(URL, WebSocket, Options) :-
 %  outgoing frames are masked; `role(server)` means incoming frames must be
 %  masked. The default payload limit is 16 MiB.
 
-%  framing(prolog) is the low-level default. framing(auto) selects native
-%  framing when available. framing(native) requires the stream primitives.
+%  framing(prolog) is the low-level default. Web Prolog uses framing(auto)
+%  and requires the strict reader before switching to native framing.
+%  framing(native) also permits stock Trealla's permissive frame reader.
 
 ws_open(Stream, ws(Stream, Role, State), Options) :-
     option_value(role, Options, server, Role),
@@ -93,7 +94,8 @@ ws_open(Stream, ws(Stream, Role, State), Options) :-
 % substitutes 1000 for a missing status. Use its stream primitives here.
 open_framing(prolog, _, _, Max, Max) :- !.
 open_framing(auto, Stream, Role, Max, State) :- !,
-    ( native_framing -> open_framing(native, Stream, Role, Max, State)
+    ( predicate_property('$wp_ws_read'(_,_,_,_,_), built_in), native_framing
+    -> open_framing(native, Stream, Role, Max, State)
     ; State = Max ).
 open_framing(native, Stream, Role, Max, native(Max)) :- !,
     ( native_framing -> '$ws_open'(Stream, Role, Max, null)
@@ -124,12 +126,20 @@ native_send(Stream, Message) :-
     control_payload(Bytes), string_codes(Data, Bytes),
     '$ws_write'(Stream, Op, 0, Data).
 
+% The node build checks lengths before reading a payload. A stock engine
+% can still be selected explicitly, with tighter limits checked on delivery.
+:- if(predicate_property('$wp_ws_read'(_,_,_,_,_), built_in)).
+native_read(S, Op, Code, Data, Limit) :- '$wp_ws_read'(S, Op, Code, Data, Limit).
+:- else.
+native_read(S, Op, Code, Data, _) :- '$ws_read'(S, Op, Code, Data).
+:- endif.
+
 % Read into fresh variables even when the caller supplied a pattern.
 % The engine bounds the aggregate data size before allocating a buffer.
 native_receive(Stream, Max, Limit, Message) :-
-    catch('$ws_read'(Stream, Op, Code, Data),
+    catch(native_read(Stream, Op, Code, Data, Limit),
           error(resource_error(max_message_size), _),
-          protocol_error(message_limit(Max))),
+          protocol_error(message_limit(Limit))),
     ( Op == eof -> Message = end_of_file
     ; Op == error -> ( Data == utf8 -> protocol_error(invalid_utf8)
                      ; protocol_error(Data) )
