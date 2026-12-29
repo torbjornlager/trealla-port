@@ -3,11 +3,16 @@
 :- use_module(library(json), []).
 
 % Preserve the wire error even if the grammar fails or throws before
-% reaching a lone surrogate. Parse once before matching the caller's JSON.
+% reaching a lone surrogate. Commit to the parse before matching the caller's JSON.
 decode_json_atom(Atom, JSON) :-
     atom_chars(Atom, Chars),
     ( possible_surrogate(Atom, Chars) -> validate_escapes(Chars, outside) ; true ),
-    once(phrase(json:json_chars(Raw), Chars)),
+    ( Chars = ['{','"',a,c,c,o,u,n,t,'"',':','"'|_],
+      once(sub_atom(Atom, _, _, _, ',"command":"send","delivery_id":')),
+      no_extra_fields(Atom), phrase(compact_send(Raw), Chars) -> true
+    ; Chars = ['{','"',d,e,l,i,v,e,r,y,'_',i,d,'"',':'|_],
+      no_extra_fields(Atom), phrase(compact_down(Raw), Chars) -> true
+    ; once(phrase(json:json_chars(Raw), Chars)) ),
     scalar_json(Raw, JSON).
 
 % Only a \ud or \uD escape could encode a surrogate. False positives
@@ -20,6 +25,42 @@ possible_surrogate(Atom, _) :-
 :- else.
 possible_surrogate(_, Chars) :- memberchk('\\', Chars).
 :- endif.
+
+% The two peer objects each have five field separators. Avoid reparsing
+% long payloads on legacy peers and extensions. The probes only select
+% a grammar. It must still match the whole object and parse every value
+% with the library. Never accept nested values here (JSON depth limit).
+no_extra_fields(Atom) :-
+    \+ call_nth(sub_atom(Atom, _, _, _, ',"'), 6).
+
+compact_send(pairs([string("account")-Account,string("command")-string("send"),
+                    string("delivery_id")-Position,string("lineage")-Lineage,
+                    string("message")-Message,string("pid")-Pid])) -->
+    "{\"account\":", wire_string(Account),
+    ",\"command\":\"send\",\"delivery_id\":", wire_number(Position),
+    ",\"lineage\":", wire_string(Lineage),
+    ",\"message\":", wire_string(Message),
+    ",\"pid\":", wire_identity(Pid), "}".
+
+compact_down(pairs([string("delivery_id")-Position,string("delivery_stream")-Stream,
+                    string("pid")-Pid,string("reason")-Reason,
+                    string("ref")-Ref,string("type")-string("down")])) -->
+    "{\"delivery_id\":", wire_number(Position),
+    ",\"delivery_stream\":", wire_number(Stream),
+    ",\"pid\":", wire_identity(Pid),
+    ",\"reason\":", wire_string(Reason),
+    ",\"ref\":", wire_identity(Ref), ",\"type\":\"down\"}".
+
+wire_string(Value,In,Rest) :-
+    In=['"'|_], once(json:json_chars(Value,In,Rest)), Value=string(_).
+wire_identity(Value,In,Rest) :-
+    ( In=['"'|_] -> wire_string(Value,In,Rest) ; wire_number(Value,In,Rest) ).
+wire_number(Value,In,Rest) :-
+    In=[C|_], char_code(C,N), N>=48, N=<57,
+    % Older grammars can return a prefix of a number first. Commit
+    % only after reaching the separator or the end of the object.
+    once((json:json_chars(Value,In,Rest), Rest=[End|_], (End==',' ; End=='}'))),
+    Value=number(_).
 
 % Inspect only JSON string escapes, skipping escaped backslashes and quotes.
 validate_escapes([], _).

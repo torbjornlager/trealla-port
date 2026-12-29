@@ -3,6 +3,7 @@
 :- use_module(json_wire).
 
 run :-
+    compact_peer_tests,
     escaped([d,'8','3',d],H),escaped([d,e,'0','0'],L),append(H,L,Pair),
     quoted(Pair,Input),decode_json_atom(Input,string(['😀'])),
     % Keys and nested arrays pass through the same scalar conversion.
@@ -58,3 +59,34 @@ rejected(Atom) :-
     catch((decode_json_atom(Atom,_),fail),
           error(syntax_error(json_unicode_surrogate),json_wire:decode_json_atom/2),
           true).
+
+compact_peer_tests :-
+    Down='{"delivery_id":3,"delivery_stream":41,"pid":123,"reason":"true","ref":"a(1)","type":"down"}',
+    atom_chars(Down,DownChars),
+    once(phrase(json_wire:compact_down(Event),DownChars)),
+    once(phrase(json:json_chars(FullDown),DownChars)), Event == FullDown,
+    decode_json_atom(Down,DecodedDown), DecodedDown == Event,
+    normal_object('{"delivery_id":3,"delivery_stream":41,"pid":123,"reason":"true","ref":"a(1)","type":"down","extra":0}'),
+    normal_object('{"delivery_id":3,"delivery_stream":41,"pid":123,"reason":{},"ref":1,"type":"down"}'),
+    Input='{"account":"a","command":"send","delivery_id":12,"lineage":"b","message":"q(\\"猫\\",\\ud83d\\ude00)","pid":123}',
+    atom_chars(Input,Chars),
+    json_wire:no_extra_fields(Input),
+    \+ json_wire:no_extra_fields('{"a":1,"b":2,"c":3,"d":4,"e":5,"f":6,"g":7}'),
+    once(phrase(json_wire:compact_send(Fast),Chars)),
+    once(phrase(json:json_chars(Full),Chars)), Fast == Full,
+    findall(V,decode_json_atom(Input,V),Values),
+    Values == [pairs([string("account")-string("a"),string("command")-string("send"),
+                      string("delivery_id")-number(12),string("lineage")-string("b"),
+                      string("message")-string("q(\"猫\",😀)"),string("pid")-number(123)])],
+    \+ decode_json_atom(Input,pairs([])),
+    rejected('{"account":"a","command":"send","delivery_id":1,"lineage":"b","message":"\\uD800","pid":1}'),
+    \+ decode_json_atom('{"account":"a","command":"send","delivery_id":1,"lineage":"b","message":"x","pid":1}x',_),
+    normal_object('{"account":"a","command":"send","message":"x","pid":1}'),
+    normal_object('{"account":"a","command":"send","delivery_id":1,"lineage":"b","message":"x","pid":1,"pid":2}'),
+    normal_object('{"account":"a","command":"send","delivery_id":1,"lineage":"b","message":[{}],"pid":1}').
+normal_object(Input) :-
+    atom_chars(Input,Chars),
+    \+ phrase(json_wire:compact_send(_),Chars),
+    \+ phrase(json_wire:compact_down(_),Chars),
+    once(phrase(json:json_chars(Full),Chars)),
+    decode_json_atom(Input,Value), Value == Full.
