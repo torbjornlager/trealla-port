@@ -1286,7 +1286,9 @@ reply_governance_denied(C, Ver, Error) :-
 
 reply_call_error(C, Path, Ver, Error) :-
     parse_query(Path, Params), param(format, Params, Format, prolog),
-    ( Format == json
+    ( memberchk(wire_goal=_, Params), typed_call(Params, _)
+    -> reply_answer(C, Ver, typed(swi_text_1), error(Error))
+    ; Format == json
     -> reply_json_call_error(C, Ver, Error)
     ; reply_governance_denied(C, Ver, Error)
     ).
@@ -1383,11 +1385,9 @@ handle_call(C, Path, Ver) :-
 
 handle_call(C, Path, Ver, Profile, Sandbox, RelationPatterns) :-
     parse_query(Path, Params),
-    param(goal,     Params, GoalAtom,     ''),
-    param(template, Params, TemplateAtom, GoalAtom),
+    call_request(Params, GoalAtom, TemplateAtom, Format),
     param(offset,   Params, OffsetAtom,   '0'),
     param(limit,    Params, LimitAtom,    ''),
-    param(format,   Params, Format,       prolog),
     param(src_text, Params, SourceText, ''),
     param(timeout,  Params, TimeoutAtom,  ''),
     http_requested_timeout(TimeoutAtom, RequestedTimeout),
@@ -1411,6 +1411,39 @@ handle_call(C, Path, Ver, Profile, Sandbox, RelationPatterns) :-
     compute_answer(ExecutionGoal, Template, Offset, Limit, Once, Source,
                    RequestedTimeout, Answer),
     reply_answer(C, Ver, Format, Answer).
+
+% A typed request must never fall back to executing a legacy goal. Keep the
+% internal response selector distinct from any user-supplied format atom.
+call_request(Params, Goal, Template, Format) :-
+    ( ( memberchk(wire_goal=_, Params) ; memberchk(term_codec=_, Params) )
+    -> ( typed_call(Params, Goal) ->
+          Format = typed(swi_text_1),
+          param(template, Params, Template, Goal),
+          check_wire_value(goal, Goal),
+          check_wire_value(template, Template)
+       ; throw(error(domain_error(typed_call, Params), node:handle_call/6)) )
+    ; param(goal, Params, Goal, ''), param(template, Params, Template, Goal),
+      param(format, Params, Format, prolog)
+    ).
+
+typed_call(Params, Goal) :-
+    findall(G, member(wire_goal=G, Params), [Goal]),
+    findall(C, member(term_codec=C, Params), [swi_text_1]),
+    findall(F, member(format=F, Params), [prolog]),
+    \+ memberchk(goal=_, Params).
+
+% Trealla has no distinct SWI string value. Reject one even when nested or
+% empty, before source loading or execution. Let the reader distinguish a
+% string token from double quotes embedded in a quoted atom. Source text
+% retains the ordinary Web Prolog character-list convention.
+check_wire_value(Field, Text) :-
+    sub_atom(Text, _, _, _, '"'), !,
+    check_term_text_size(Field, Text),
+    read_term_from_atom(Text, Term, [double_quotes(chars)]),
+    read_term_from_atom(Text, Other, [double_quotes(atom)]),
+    ( Term =@= Other -> true
+    ; throw(error(representation_error(peer_string), node:handle_call/6)) ).
+check_wire_value(_, _).
 
 % The `timeout` parameter may only lower the owner's execution limit, as on
 % SWI and GNU. The first occurrence counts; a negative value means 0.
@@ -1547,6 +1580,13 @@ node_utf8_code(C, [B1,B2,B3,B4]) :-
 %   so they round-trip through `read_term_from_atom/3`; JSON uses the
 %   Trinity `{type,data,more}` response shape with named binding objects.
 
+reply_answer(C, Ver, typed(swi_text_1), Answer) :- !,
+    % Keep bracket notation, including for packed character lists. Trealla's
+    % ignore_ops(true) would emit '.'/2 compounds on modern SWI.
+    write_term_to_atom(Text, Answer,
+        [quoted(true), double_quotes(false), numbervars(false)]),
+    format(atom(Body), "% swi_text_1\n~w.\n", [Text]),
+    http_reply(C, Ver, 200, 'OK', 'text/plain; charset=UTF-8', Body).
 reply_answer(C, Ver, prolog, Answer) :- !,
     format(atom(AnswerAtom), "~q.\n",
            [Answer]),   % quoted so it round-trips through read_term_from_atom

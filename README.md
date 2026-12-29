@@ -1864,6 +1864,13 @@ source preparation/name reuse, immediate termination, and monitor delivery.
 - `GET /call?goal=…&template=…&offset=…&limit=…&format=prolog`
   with URL percent-encoded Prolog terms; returns one of
   `success(Slice, More).`, `failure.`, or `error(E).`
+- Native SWI RPC can send `wire_goal` with `term_codec=swi_text_1` and
+  `format=prolog`. The response starts with `% swi_text_1` and a line feed.
+  Trealla preserves atoms, codes and character lists, including character
+  lists from double-quoted source text. An SWI string value in the goal
+  or template raises `representation_error(peer_string)` before execution.
+  Send a character list explicitly for portable text. A request containing
+  both `goal` and `wire_goal` is rejected.
 - `format=json` with Trinity-compatible named binding objects; as in the SWI
   implementation, JSON mode derives visible names from the goal and ignores
   the explicit template

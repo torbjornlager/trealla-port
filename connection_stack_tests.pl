@@ -63,7 +63,8 @@ live_connections(Port,Mode) :-
       once((Mode==http ->
        http_page(URL,0,success([a,b],true)),
        http_page(URL,2,success([c],false)),
-       http_exhaustion(URL),
+       http_exhaustion(URL, 'goal=repeat'),
+       http_exhaustion(URL, 'term_codec=swi_text_1&wire_goal=repeat'),
        thread_create(connection_stack_tests:http_json_exhaustion(URL),JSONClient,[]),
        thread_join(JSONClient,true),
        http_page(URL,0,success([a,b],true)),
@@ -85,8 +86,8 @@ http_page(URL,Offset,Answer) :-
       [URL,Offset]),
     setup_call_cleanup(http_open(Request,Stream,[]),read_term(Stream,Answer,[]),close(Stream)).
 
-http_exhaustion(URL) :-
-    atom_concat(URL,'/call?goal=repeat&template=small&limit=1000000&format=prolog',Request),
+http_exhaustion(URL, Goal) :-
+    format(atom(Request),'~w/call?~w&template=small&limit=1000000&format=prolog',[URL,Goal]),
     setup_call_cleanup(http_open(Request,Stream,[timeout(8)]),
       read_term(Stream,Answer,[]),close(Stream)),
     Answer=error(error(resource_error(space),_)),

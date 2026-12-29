@@ -127,6 +127,17 @@ live(URL) :-
     format('HTTP once Prolog/JSON, offset, failure/error and ordinary paging on ~w: ok~n',[URL]).
 
 validation(URL) :-
+    forall(member(Query,
+        ['goal=throw(legacy)&wire_goal=true&term_codec=swi_text_1&format=prolog',
+         'wire_goal=throw(wire)&format=prolog',
+         'wire_goal=throw(wire)&term_codec=unknown&format=prolog',
+         'wire_goal=true&wire_goal=fail&term_codec=swi_text_1&format=prolog',
+         'wire_goal=true&term_codec=swi_text_1&term_codec=other&format=prolog',
+         'wire_goal=true&term_codec=swi_text_1&format=prolog&format=json']),
+        rejected_call(URL, Query, domain_error(typed_call,_))),
+    rejected_call(URL, 'wire_goal=throw(wire)&term_codec=swi_text_1&format=prolog&template=%22ab%22',
+                  representation_error(peer_string)),
+    writeln('Typed RPC rejects ambiguous requests and unsupported templates before execution: ok'),
     page(URL,'true','true',0,1,'&once=bad',
          error(error(domain_error(boolean,bad),_))),
     page(URL,'true','true',0,1,'&once=true&once=bad',
@@ -143,3 +154,8 @@ request_url(URL,Goal,Template,Offset,Limit,Options,Request) :-
     www_form_encode(Goal,G),www_form_encode(Template,T),
     format(atom(Request),'~w/call?goal=~w&template=~w&offset=~w&limit=~w~w',
            [URL,G,T,Offset,Limit,Options]).
+
+rejected_call(URL, Query, Formal) :-
+    format(atom(Request),'~w/call?~w',[URL,Query]),
+    setup_call_cleanup(http_open(Request,S,[timeout(3)]),read_term(S,Answer,[]),close(S)),
+    Answer = error(error(Formal,_)).

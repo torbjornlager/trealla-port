@@ -565,7 +565,7 @@ run_interop() {
         "$TPL" -g "consult('$ROOT/remote_toplevel_creation_tests.pl'),(catch(remote_toplevel_creation_tests:live('http://localhost:$trealla_remote_port','http://127.0.0.1:$source_port/source.pl'),E,(writeq(E),nl,fail))->halt;halt(1))"
     if [ -f "$TRINITY_NODE_FILE" ]; then
         run_with_timeout "Native SWI first-slice RPC -> Trealla" \
-            "$SWIPL" -q -g "use_module('$TRINITY_NODE_FILE'),findall(X,rpc:rpc('http://127.0.0.1:$trealla_remote_port',member(X,[a,b,c,d,e]),[limit(2),once(true)]),[a,b]),findall(X,rpc:rpc('http://127.0.0.1:$trealla_remote_port',member(X,[a,b,c,d,e]),[limit(2),once(false)]),[a,b,c,d,e]),halt"
+            "$SWIPL" -q -g "use_module('$TRINITY_NODE_FILE'),use_module('$ROOT/swi_rpc_interop.pl'),swi_rpc_interop:check('http://127.0.0.1:$trealla_remote_port'),halt"
         run_with_timeout "Unicode remote answers: SWI -> Trealla" \
             "$SWIPL" -q -s "$ROOT/unicode_answer_tests.pl" \
             -g "node:node($swi_actor_home_port,[profile(actor),auth(open)]),(catch(unicode_answer_tests:live('http://localhost:$trealla_remote_port'),E,(writeq(E),nl,fail))->halt;halt(1))"
