@@ -26,7 +26,7 @@ runtime snapshot does, and is intended only for the authenticated admin route.
 */
 
 :- use_module(library(json), [json_chars//1]).
-:- use_module(actors, [live_actor_count/1]).
+:- use_module('./actors.pl', [live_actor_count/1]).
 :- use_module(auth_policy, [principal_id/2]).
 :- use_module(governance_policy,
               [current_governance_policy/1,current_governance_usage/1]).

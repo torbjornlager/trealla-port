@@ -1,6 +1,6 @@
 % SPDX-License-Identifier: MIT
 :- module(scoped_peer_connections_tests,[live/1]).
-:- use_module(actors).
+:- use_module('./actors.pl').
 :- use_module(distribution).
 :- use_module(toplevel_actors,[toplevel_call/3]).
 

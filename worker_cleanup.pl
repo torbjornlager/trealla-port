@@ -9,7 +9,7 @@ A thread-local nonbacktrackable record survives failure and exception unwinds.
 Each pid is recorded before its thread is created, including interrupted
 startup. A fresh key per invocation keeps nested combinators independent.
 */
-:- use_module(actors).
+:- use_module('./actors.pl').
 :- meta_predicate with_worker_scope(-,0), spawn_worker(+,0,-).
 :- multifile actors:hook_spawn_reserved/2.
 

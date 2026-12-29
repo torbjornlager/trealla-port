@@ -1,9 +1,9 @@
 % SPDX-License-Identifier: MIT
 :- module(websocket_activation_tests,[run/0]).
-:- use_module(actors).
+:- use_module('./actors.pl').
 :- use_module(web_prolog,[]).
 :- use_module(isolation,[]).
-:- use_module(websocket,[]).
+:- use_module('./websocket.pl',[]).
 :- dynamic observer/1.
 :- multifile isolation:prepare_activation_goal/5.
 

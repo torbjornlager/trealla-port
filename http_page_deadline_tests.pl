@@ -1,6 +1,6 @@
 % SPDX-License-Identifier: MIT
 :- module(http_page_deadline_tests,[run/0]).
-:- use_module(actors).
+:- use_module('./actors.pl').
 :- use_module(node).
 :- use_module(resource_policy).
 :- dynamic produced/1, startup_delay/1, slow_stop/1.

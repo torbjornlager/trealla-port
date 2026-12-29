@@ -1,6 +1,6 @@
 % SPDX-License-Identifier: MIT
 :- module(supervisor_intensity_tests,[run/0]).
-:- use_module(actors).
+:- use_module('./actors.pl').
 :- use_module(supervisor_actor).
 :- use_module(server_actor).
 % Reuse the real server startup counters and stop observations from the

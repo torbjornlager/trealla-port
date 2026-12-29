@@ -2,7 +2,7 @@
 :- module(http_session_context_tests,[run/0]).
 :- use_module(web_prolog).
 :- use_module(http_sessions, []).
-:- use_module(actors, []).
+:- use_module('./actors.pl', []).
 :- use_module(rpc_namespace_tests, []).
 
 access(session_access(context_test,principal(context_test,[execute]),context_test)).

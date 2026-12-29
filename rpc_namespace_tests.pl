@@ -1,7 +1,7 @@
 % SPDX-License-Identifier: MIT
 :- module(rpc_namespace_tests,[rpc_namespace_tests/0,rpc_namespace_live_test/1]).
 :- use_module(rpc).
-:- use_module(actors).
+:- use_module('./actors.pl').
 :- use_module(distribution).
 :- use_module(namespace_tests).
 

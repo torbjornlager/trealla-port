@@ -2,7 +2,7 @@
 :- module(boolean_option_tests,[run/0]).
 :- use_module(actor_api).
 :- use_module(statechart_actor).
-:- use_module(actors).
+:- use_module('./actors.pl').
 :- use_module(rpc,[]).
 
 expect_boolean_error(Goal,V) :-

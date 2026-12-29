@@ -23,6 +23,7 @@ salted SHA-256 hash and administrative metadata are retained. Store files use
 portable `token/8` Prolog terms and are replaced atomically.
 */
 
+:- use_module(runtime_text, [packed_string/1]).
 :- use_module(crypto_portable).
 
 :- dynamic token_record/9.
@@ -253,6 +254,6 @@ normalize_nonempty_atom(Name, Value, _) :-
     throw(error(domain_error(Name, Value), node_tokens)).
 
 normalize_text_atom(_, Value, Value) :- atom(Value), !.
-normalize_text_atom(_, Value, Atom) :- string(Value), !, atom_chars(Atom, Value).
+normalize_text_atom(_, Value, Atom) :- packed_string(Value), !, atom_chars(Atom, Value).
 normalize_text_atom(Name, Value, _) :-
     throw(error(type_error(Name, Value), node_tokens)).

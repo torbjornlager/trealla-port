@@ -5,7 +5,7 @@
 % before either local termination or distribution routing. Trusted unscoped
 % callers retain the standalone library API. A connection/account identifier
 % is not an exit capability for actors in another client namespace.
-:- use_module(actors, []).
+:- use_module('./actors.pl', []).
 :- use_module(source_policy, [canonical_node_uri/2]).
 :- use_module(auth_policy, [principal_has_capability/2]).
 :- multifile actors:hook_check_exit/1.

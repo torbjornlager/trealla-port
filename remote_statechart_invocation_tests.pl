@@ -1,6 +1,6 @@
 % SPDX-License-Identifier: MIT
 :- module(remote_statechart_invocation_tests,[unit/0,live/1]).
-:- use_module(actors).
+:- use_module('./actors.pl').
 :- use_module(distribution).
 :- use_module(statechart_actor).
 :- use_module(remote_server,[]).

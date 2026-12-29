@@ -15,7 +15,7 @@ Run-to-completion event loop and transition processing for the statechart
 actor profile. Model and runtime facts live in `statechart_actor`.
 */
 
-:- use_module(actors, [receive/1, exit/2, send/2]).
+:- use_module('./actors.pl', [receive/1, exit/2, send/2]).
 
 :- use_module(statechart_runtime, [
     sort_states/3,

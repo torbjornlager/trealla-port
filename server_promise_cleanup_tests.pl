@@ -1,7 +1,7 @@
 % SPDX-License-Identifier: MIT
 :- module(server_promise_cleanup_tests,[run/0]).
 :- use_module(server_actor).
-:- use_module(actors).
+:- use_module('./actors.pl').
 :- use_module(library(freeze)).
 :- dynamic installed/1.
 :- multifile actors:hook_send/2.

@@ -55,7 +55,7 @@ statechart actor interpreter. The runtime state itself lives in
 `statechart_actor` as thread-local facts.
 */
 
-:- use_module(actors).
+:- use_module('./actors.pl').
 :- use_module(statechart_support).
 :- meta_predicate with_internal_queue(0).
 

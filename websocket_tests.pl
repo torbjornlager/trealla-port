@@ -10,7 +10,7 @@ The `trealla_client_test/1` and `trealla_server_once/1` predicates are used by
 the cross-runtime test commands documented in README.md.
 */
 
-:- use_module(websocket).
+:- use_module('./websocket.pl').
 :- use_module(node).
 :- use_module(web_prolog).
 

@@ -1,6 +1,6 @@
 % SPDX-License-Identifier: MIT
 :- module(actor_authority_tests, [actor_authority_tests/0]).
-:- use_module(actors).
+:- use_module('./actors.pl').
 :- use_module(actor_authority, []).
 :- op(200, xfx, @).
 

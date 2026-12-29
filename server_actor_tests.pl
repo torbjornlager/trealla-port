@@ -3,7 +3,7 @@
 :- module(server_actor_tests, [run_server_actor_tests/0]).
 
 :- use_module(server_actor).
-:- use_module(actors).
+:- use_module('./actors.pl').
 :- use_module(isolation).
 :- use_module(sandbox_policy).
 

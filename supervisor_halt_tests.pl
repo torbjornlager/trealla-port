@@ -1,6 +1,6 @@
 % SPDX-License-Identifier: MIT
 :- module(supervisor_halt_tests,[run/0]).
-:- use_module(actors).
+:- use_module('./actors.pl').
 :- use_module(supervisor_actor).
 run :-
     ordered(reply_first),ordered(down_first),delayed_ack,

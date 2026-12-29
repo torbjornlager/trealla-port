@@ -2,7 +2,7 @@
 :- module(http_source_tests,[run/1]).
 :- use_module(rpc).
 :- use_module(node).
-:- use_module(actors).
+:- use_module('./actors.pl').
 :- use_module(isolation,[]).
 :- use_module(library(json)).
 :- use_module(resource_policy).

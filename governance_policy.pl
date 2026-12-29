@@ -28,7 +28,7 @@ HTTP traffic is grouped by immediate peer address; each anonymous WebSocket
 gets a private connection identity.
 */
 
-:- use_module(actors, [make_ref/1]).
+:- use_module('./actors.pl', [make_ref/1]).
 :- use_module(auth_policy, [principal_id/2, principal_has_capability/2]).
 
 :- dynamic active_governance_policy/1.

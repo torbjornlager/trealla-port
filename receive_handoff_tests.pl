@@ -1,6 +1,6 @@
 % SPDX-License-Identifier: MIT
 :- module(receive_handoff_tests,[run/0,semantics/0,interrupted_owner/2]).
-:- use_module(actors).
+:- use_module('./actors.pl').
 
 run :-
     semantics,

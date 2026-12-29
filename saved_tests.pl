@@ -1,6 +1,6 @@
 % SPDX-License-Identifier: MIT
 :- module(saved_tests,[run/1,ordered/0,seen/1,steal/0]).
-:- use_module(actors).
+:- use_module('./actors.pl').
 :- use_module(library(freeze)).
 :- op(1000,xfy,if).
 

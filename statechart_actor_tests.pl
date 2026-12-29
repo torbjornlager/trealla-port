@@ -1,6 +1,6 @@
 % SPDX-License-Identifier: MIT
 :- module(statechart_actor_tests,[run/0]).
-:- use_module(actors).
+:- use_module('./actors.pl').
 :- use_module(statechart_actor).
 :- use_module(sandbox_policy,[]).
 run :- actors(Baseline),action_errors,parallel_event_bindings,unspecified_event,pause_resume,isolation_test,action_bindings,timed_transition,postponed,parallel_final,deep_history,source_helpers,datamodel_tests,datamodel_computations,datamodel_shared,cleanup_tests(Baseline),negative_tests,

@@ -1,6 +1,6 @@
 % SPDX-License-Identifier: MIT
 :- module(named_creation_tests,[named_creation_tests/0]).
-:- use_module(actors).
+:- use_module('./actors.pl').
 :- use_module(server_actor).
 :- use_module(supervisor_actor).
 

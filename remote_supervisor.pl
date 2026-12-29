@@ -1,6 +1,6 @@
 % SPDX-License-Identifier: MIT
 :- module(remote_supervisor,[prepare/7,run/2,guard_request/2,spawn_child/3,spawn_nested/3,spawn_server/7,checked_callback/8]).
-:- use_module(actors).
+:- use_module('./actors.pl').
 :- use_module(supervisor_actor).
 :- use_module(server_actor).
 :- use_module(isolation).

@@ -1,7 +1,7 @@
 % SPDX-License-Identifier: MIT
 :- module(synchronous_toplevel_tests,[run/0,live/1]).
 :- use_module(actor_api).
-:- use_module(actors).
+:- use_module('./actors.pl').
 :- use_module(sandbox_policy,[]).
 :- use_module(profile_policy,[]).
 :- use_module(distribution,[]).

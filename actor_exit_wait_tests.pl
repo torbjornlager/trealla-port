@@ -1,6 +1,6 @@
 % SPDX-License-Identifier: MIT
 :- module(actor_exit_wait_tests,[run/0]).
-:- use_module(actors).
+:- use_module('./actors.pl').
 
 % An exit reason is a committed runtime decision. Catching its unwind token
 % (including inside host cleanup) must not admit another mailbox operation.

@@ -1,6 +1,6 @@
 % SPDX-License-Identifier: MIT
 :- module(spawn_prepare_failure_tests,[run/0]).
-:- use_module(actors).
+:- use_module('./actors.pl').
 
 % A failing source directive is reported to the creating client as
 % error(directive_failed(Directive), _) and no actor is created. Before this

@@ -1,6 +1,6 @@
 % SPDX-License-Identifier: MIT
 :- module(remote_supervisor_tests,[remote_supervisor_tests/0,remote_supervisor_live_test/1,remote_supervisor_source_test/1,remote_supervisor_policy_tests/0,remote_supervisor_extended_test/1]).
-:- use_module(actors).
+:- use_module('./actors.pl').
 :- use_module(distribution).
 :- use_module(supervisor_actor).
 :- use_module(remote_supervisor, []).

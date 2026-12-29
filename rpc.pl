@@ -76,7 +76,7 @@ runtime_property(hard_termination(true)).
 :- use_module(native_thread_control, []).
 :- use_module(library(http)).
 :- use_module(library(uri), [www_form_encode/2]).
-:- use_module(actors, [self/1,make_ref/1]).
+:- use_module('./actors.pl', [self/1,make_ref/1]).
 :- use_module(isolation, [actor_source_module/2,actor_module/2,load_options_text/3]).
 :- use_module(node_settings, []).
 

@@ -1,11 +1,11 @@
 % SPDX-License-Identifier: MIT
 :- module(connection_stack_tests,[run/1,websocket_live/1]).
-:- use_module(actors).
+:- use_module('./actors.pl').
 :- use_module(node).
 :- use_module(resource_policy).
 :- use_module(library(http)).
 :- use_module(library(json)).
-:- use_module(websocket).
+:- use_module('./websocket.pl').
 :- dynamic produced/2.
 :- multifile actors:hook_spawn_reserved/2.
 actors:hook_spawn_reserved(Pid,_) :-

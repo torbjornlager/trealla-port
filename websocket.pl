@@ -35,6 +35,7 @@ for correlated toplevel and spawn replies, and also offer `web-prolog-sync-v1`
 for toplevel correlation alone. Unnegotiated legacy connections remain supported.
 */
 
+:- use_module(runtime_text, [packed_string/1]).
 :- use_module(native_thread_control, []).
 :- use_module(library(sockets)).
 
@@ -623,7 +624,7 @@ must_be_bytes([]).
 must_be_bytes([B|Bs]) :- integer(B), B >= 0, B =< 255, must_be_bytes(Bs).
 
 text_codes(Text, Codes) :- atom(Text), !, atom_codes(Text, Codes).
-text_codes(Text, Codes) :- string(Text), !, string_codes(Text, Codes).
+text_codes(Text, Codes) :- packed_string(Text), !, string_codes(Text, Codes).
 text_codes(Text, _) :- throw(error(type_error(text, Text), ws_send/2)).
 
 option_value(Name, Options, Default, Value) :-

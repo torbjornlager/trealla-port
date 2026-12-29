@@ -45,9 +45,9 @@ no Logtalk or foreign code.
 
 :- use_module(native_thread_control, []).
 :- use_module(crypto_portable, [secure_random_bytes/2, bytes_hex/2]).
-:- use_module(actors).
+:- use_module('./actors.pl').
 :- use_module(isolation).
-:- use_module(websocket).
+:- use_module('./websocket.pl').
 :- use_module(web_prolog).
 :- use_module(library(uuid)).
 

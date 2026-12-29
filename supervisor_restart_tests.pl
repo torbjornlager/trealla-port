@@ -1,6 +1,6 @@
 % SPDX-License-Identifier: MIT
 :- module(supervisor_restart_tests,[run/0]).
-:- use_module(actors).
+:- use_module('./actors.pl').
 :- use_module(supervisor_actor).
 :- use_module(server_actor).
 :- dynamic attempts/2, identities/3, failure/2, observer/1, stop_fault/2.

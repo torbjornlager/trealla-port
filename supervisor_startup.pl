@@ -9,7 +9,7 @@ The journal contains
 copies used for cleanup; the live child specs and state are never replaced
 by those copies.
 */
-:- use_module(actors).
+:- use_module('./actors.pl').
 :- meta_predicate with_startup_scope(0).
 :- multifile actors:hook_spawn_reserved/2.
 

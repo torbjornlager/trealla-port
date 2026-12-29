@@ -1,7 +1,7 @@
 % SPDX-License-Identifier: MIT
 % Public receive semantics on the upstream sig_atomic path. No engine patch.
 :- module(receive_atomic_tests,[run/0,handler_owner/1,refresh_deferred/1,idle_owner/2]).
-:- use_module(actors).
+:- use_module('./actors.pl').
 
 run :-
     require(predicate_property(sig_atomic(_),defined),public_sig_atomic_missing),

@@ -1,6 +1,6 @@
 % SPDX-License-Identifier: MIT
 :- module(namespace_tests,[namespace_tests/0,namespace_live_test/1]).
-:- use_module(actors).
+:- use_module('./actors.pl').
 :- use_module(distribution).
 :- use_module(supervisor_actor).
 

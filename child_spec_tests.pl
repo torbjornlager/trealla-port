@@ -1,6 +1,6 @@
 % SPDX-License-Identifier: MIT
 :- module(child_spec_tests,[child_spec_tests/0]).
-:- use_module(actors).
+:- use_module('./actors.pl').
 :- use_module(supervisor_actor).
 
 :- meta_predicate expect_child_error(0,?,+).

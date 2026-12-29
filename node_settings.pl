@@ -15,7 +15,7 @@ host; read their current enforced values rather than caching startup options.
 No serving context means no available settings, even if a listener exists.
 */
 
-:- use_module(actors, []).
+:- use_module('./actors.pl', []).
 :- dynamic node_public/5, connection_node/2, actor_node/2.
 :- meta_predicate with_node_settings(+, 0).
 

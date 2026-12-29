@@ -148,7 +148,7 @@ with_http_promise_namespace(Goal) :-
 :- use_module(http_sessions, [session_route/2, session_request/8, close_sessions/1]).
 :- use_module(http_session_identity, [session_owner/5]).
 :- use_module(library(uri), [www_form_encode/2]).
-:- use_module(actors).
+:- use_module('./actors.pl').
 :- use_module(profile_policy).
 :- use_module(auth_policy).
 :- use_module(governance_policy).
@@ -160,7 +160,7 @@ with_http_promise_namespace(Goal) :-
 :- use_module(node_settings, [node_setting/2, register_node_settings/5, forget_node_settings/1,
                               with_node_settings/2]).
 :- use_module(ip_policy).
-:- use_module(websocket).
+:- use_module('./websocket.pl').
 :- use_module(isolation, [execution_goal/2]).
 
 :- meta_predicate(node(+, 2)).

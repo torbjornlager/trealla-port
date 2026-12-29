@@ -1,6 +1,6 @@
 % SPDX-License-Identifier: MIT
 :- module(http_paging_offset_tests,[run/1]).
-:- use_module(actors).
+:- use_module('./actors.pl').
 :- use_module(rpc).
 :- use_module(node).
 :- dynamic produced/1.

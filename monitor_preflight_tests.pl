@@ -1,6 +1,6 @@
 % SPDX-License-Identifier: MIT
 :- module(monitor_preflight_tests,[run/0]).
-:- use_module(actors).
+:- use_module('./actors.pl').
 
 run :-
     variable_target,

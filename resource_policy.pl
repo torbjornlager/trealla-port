@@ -30,6 +30,7 @@ Pageable calls use Trealla's inference limiter around the suspended query and
 the reusable alarm for each active computation slice.
 */
 
+:- use_module(runtime_text, [packed_string/1]).
 :- use_module(library(error)).
 
 :- dynamic active_resource_policy/1.
@@ -209,7 +210,7 @@ check_text_size(Field, Text, Limit) :-
     ).
 
 text_codes(Text, Codes) :- atom(Text), !, atom_codes(Text, Codes).
-text_codes(Text, Codes) :- string(Text), !, string_codes(Text, Codes).
+text_codes(Text, Codes) :- packed_string(Text), !, string_codes(Text, Codes).
 text_codes(Text, Codes) :- is_list(Text), !,
     ( Text = [C|_], integer(C) -> Codes = Text
     ; atom_chars(Atom, Text), atom_codes(Atom, Codes)

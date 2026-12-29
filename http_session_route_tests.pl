@@ -1,7 +1,7 @@
 % SPDX-License-Identifier: MIT
 :- module(http_session_route_tests, [run/0, relay/1, request/2, local_relay/2, send_local/2]).
 :- use_module(web_prolog).
-:- use_module(actors, [spawn_runtime/3, exit/2]).
+:- use_module('./actors.pl', [spawn_runtime/3, exit/2]).
 :- use_module(http_sessions).
 
 % HTTP dispatch must not take the browser-capability mutex while holding

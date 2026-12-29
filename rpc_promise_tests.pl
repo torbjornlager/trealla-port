@@ -1,6 +1,6 @@
 % SPDX-License-Identifier: MIT
 :- use_module(rpc).
-:- use_module(actors).
+:- use_module('./actors.pl').
 
 rpc_promise_tests :-
     promise_retry_tests,

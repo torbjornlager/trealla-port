@@ -1,7 +1,7 @@
 % SPDX-License-Identifier: MIT
 :- module(uri_option_tests,[run/0,live/1]).
 :- use_module(actor_api).
-:- use_module(actors).
+:- use_module('./actors.pl').
 :- use_module(rpc,[]).
 :- use_module(distribution,[]).
 :- use_module(source_policy,[]).

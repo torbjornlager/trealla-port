@@ -1,7 +1,7 @@
 % SPDX-License-Identifier: MIT
 :- module(src_list_admission_tests,[run/0]).
 :- use_module(actor_api).
-:- use_module(actors).
+:- use_module('./actors.pl').
 :- use_module(sandbox_policy).
 
 check(Goal) :-

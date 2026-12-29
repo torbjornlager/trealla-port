@@ -1,6 +1,6 @@
 % SPDX-License-Identifier: MIT
 :- module(promise_callback_context_tests,[run/0]).
-:- use_module(actors).
+:- use_module('./actors.pl').
 :- use_module(rpc).
 :- use_module(toplevel_actors).
 :- use_module(sandbox_policy).

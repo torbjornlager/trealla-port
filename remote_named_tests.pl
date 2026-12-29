@@ -1,6 +1,6 @@
 % SPDX-License-Identifier: MIT
 :- module(remote_named_tests,[remote_named_tests/0,remote_named_live_test/1]).
-:- use_module(actors).
+:- use_module('./actors.pl').
 :- use_module(distribution).
 :- use_module(server_actor).
 :- use_module(supervisor_actor).

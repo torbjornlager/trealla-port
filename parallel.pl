@@ -23,7 +23,7 @@ their normal down notifications remain deferred. After a result is accepted,
 its down notification confirms termination regardless of reason.
 */
 
-:- use_module(actors).
+:- use_module('./actors.pl').
 :- use_module(worker_cleanup).
 
 :- meta_predicate parallel(:).

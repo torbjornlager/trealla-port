@@ -93,11 +93,10 @@ goal choicepoint after optionally changing the page limit.
 
 ## Trealla port notes {#toplevel-trealla}
 
-  - call_cleanup/2, offset/2 and nb_setarg/3 are Trealla built-ins.
-  - Mutable `count/1` and `target/1` cells are constructed inside the same
-    catch frame as goal execution. Page values use native per-thread
-    non-backtrackable state because Trealla's nb_setarg/3 accepts integer
-    values only.
+The toplevel has one active query per actor. Its page values, count, limit
+and answer target live in per-thread nonbacktrackable storage. Each new call
+resets them before entering the goal. This preserves updates between pages
+and across exception unwinding without mutating terms shared with clauses.
 
 @author Torbjorn Lager
 */
@@ -105,7 +104,7 @@ goal choicepoint after optionally changing the page limit.
 
 :- use_module(native_thread_control, []).
 :- use_module(answer_terms,[check_answer_term/1,finite_query_error/2]).
-:- use_module(actors).
+:- use_module('./actors.pl').
 :- use_module(isolation).
 :- use_module(parallel, []).
 :- use_module(resource_policy).
@@ -311,14 +310,13 @@ receive_with_idle_limit(Clauses, IdleLimit) :-
 run_call(Pid, Goal, Template, Offset, Limit0, Target1,
          TimeLimit, IdleLimit) :-
     % Keep the page state bound across exception unwinding.
-    % Explicitly construct mutable cells for Trealla's paging runtime.
-    functor(PageCount, count, 1),
-    arg(1, PageCount, Limit0),
+    PageCount = '$ptcp_page_limit',
+    nb_setval(PageCount, Limit0),
     functor(Target, target, 1),
     arg(1, Target, Target1),
     nb_setval('$ptcp_answer_target', Target1),
-    functor(PageState, count, 1),
-    arg(1, PageState, 0),
+    PageState = '$ptcp_page_count',
+    nb_setval(PageState, 0),
     page_values_put([]),
     resource_timer_put(none),
     catch(
@@ -361,9 +359,9 @@ handle_error(_, _, _, _, _, _, actor_exit) :-
     actor_terminating, !,
     throw(actor_exit).
 handle_error(Pid, Count, State, Target, _, IdleLimit, Error) :-
-    arg(1, Count, Limit), Limit \== all,
+    nb_current(Count, Limit), Limit \== all,
     nonvar(State),
-    arg(1, State, Got), Got > 0,
+    nb_current(State, Got), Got > 0,
     \+ resource_time_error(Error),
     !,
     page_values(State, Slice),
@@ -412,7 +410,7 @@ drive_solution(Pid, Template, Det, PageCount, PageState, Target,
     check_answer_term(Template),
     copy_term(Template, Value),
     page_add(PageState, Value, Got),
-    arg(1, PageCount, Limit),
+    nb_current(PageCount, Limit),
     ( Limit \== all, Got >= Limit
     -> page_values(PageState, Slice),
        answer_target(Target, Out),
@@ -430,7 +428,7 @@ drive_solution(Pid, Template, Det, PageCount, PageState, Target,
     ).
 
 drive_exhausted(Pid, PageState, Target) :-
-    arg(1, PageState, Got),
+    nb_current(PageState, Got),
     answer_target(Target, Out),
     ( Got =:= 0 -> send_answer(Out, failure(Pid))
     ; page_values(PageState, Slice), send_answer(Out, success(Pid, Slice, false))
@@ -445,18 +443,17 @@ send_answer(Target, Answer) :-
     -> Target ! '$toplevel_reply'(Ref, Answer)
     ; Target ! Answer ).
 
-% Trealla's nb_setarg/3 accepts integers only. Browser reply endpoints are
-% compound terms, so retain target updates in actor-local nonbacktrackable state.
+% The page limit, count and answer target survive backtracking within this call.
 answer_target(Target, Value) :-
     ( nb_current('$ptcp_answer_target', Current) -> Value = Current
     ; arg(1, Target, Value) ).
 
 page_add(PageState, Value, Count) :-
     page_values_get(Rev0),
-    arg(1, PageState, Count0),
+    nb_current(PageState, Count0),
     Count is Count0 + 1,
     page_values_put([Value|Rev0]),
-    nb_setarg(1, PageState, Count).
+    nb_setval(PageState, Count).
 
 page_values(_PageState, Values) :-
     page_values_get(Reversed),
@@ -464,7 +461,7 @@ page_values(_PageState, Values) :-
 
 clear_page(PageState) :-
     page_values_put([]),
-    nb_setarg(1, PageState, 0).
+    nb_setval(PageState, 0).
 
 page_values_put(Values) :-
     nb_setval('$ptcp_page_values', Values).
@@ -498,7 +495,7 @@ apply_next(Options, Count, _Target) :-
     (   memberchk(limit(NewLim), Options),
         integer(NewLim), NewLim > 0
     ->  effective_solution_limit(NewLim, EffectiveLimit),
-        nb_setarg(1, Count, EffectiveLimit)
+        nb_setval(Count, EffectiveLimit)
     ;   true
     ),
     (   memberchk(target(NewT), Options),

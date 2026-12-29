@@ -1,6 +1,6 @@
 % SPDX-License-Identifier: MIT
 :- module(body_tests,[run/1,ordered/0,install/3]).
-:- use_module(actors).
+:- use_module('./actors.pl').
 :- use_module(isolation, []).
 :- use_module(sandbox_policy).
 :- use_module(library(freeze)).

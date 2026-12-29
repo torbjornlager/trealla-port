@@ -1,7 +1,7 @@
 % SPDX-License-Identifier: MIT
 :- module(remote_demonitor_tests,[run/0,live/1]).
 :- use_module(actor_api).
-:- use_module(actors).
+:- use_module('./actors.pl').
 :- use_module(distribution).
 
 run :-

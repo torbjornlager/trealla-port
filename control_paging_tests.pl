@@ -1,6 +1,6 @@
 % SPDX-License-Identifier: MIT
 :- module(control_paging_tests,[run/0]).
-:- use_module(actors).
+:- use_module('./actors.pl').
 :- use_module(toplevel_actors).
 
 run :-

@@ -1,7 +1,7 @@
 % SPDX-License-Identifier: MIT
 :- module(http_once_tests,[run/1,live/1]).
 :- use_module(node).
-:- use_module(actors).
+:- use_module('./actors.pl').
 :- use_module(resource_policy).
 :- use_module(library(http)).
 :- use_module(library(uri),[www_form_encode/2]).

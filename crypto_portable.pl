@@ -7,6 +7,7 @@
       hmac_sha256_hex/3,
       secure_equal/2
     ]).
+:- use_module(runtime_text, [packed_string/1]).
 
 /** <module> Small cryptographic compatibility layer
 
@@ -61,7 +62,7 @@ hmac_pad([Byte|Bytes], Mask, [Padded|Tail]) :-
     hmac_pad(Bytes, Mask, Tail).
 
 text_bytes(Text, Bytes) :- atom(Text), !, atom_codes(Text, Bytes).
-text_bytes(Text, Bytes) :- string(Text), !, string_codes(Text, Bytes).
+text_bytes(Text, Bytes) :- packed_string(Text), !, string_codes(Text, Bytes).
 text_bytes(Text, Text) :- is_list(Text), !.
 text_bytes(Text, _) :- throw(error(type_error(text, Text), crypto_portable)).
 

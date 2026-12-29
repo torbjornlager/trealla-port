@@ -4,7 +4,7 @@
 
 :- use_module(supervisor_actor).
 :- use_module(server_actor).
-:- use_module(actors).
+:- use_module('./actors.pl').
 :- use_module(sandbox_policy).
 
 forever :- receive({}).

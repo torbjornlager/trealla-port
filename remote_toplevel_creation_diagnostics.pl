@@ -3,7 +3,7 @@
 % These are observations, not passing conformance assertions.
 :- module(remote_toplevel_creation_diagnostics,[wide_answer/2]).
 :- use_module(actor_api).
-:- use_module(actors).
+:- use_module('./actors.pl').
 :- use_module(distribution).
 
 wide_answer(URL,Observation) :-

@@ -1,6 +1,6 @@
 % SPDX-License-Identifier: MIT
 :- use_module(rpc).
-:- use_module(actors,[make_ref/1]).
+:- use_module('./actors.pl',[make_ref/1]).
 :- dynamic lifecycle_diagnostics/0.
 
 % Opt-in investigation trace; ordinary regression output stays unchanged.

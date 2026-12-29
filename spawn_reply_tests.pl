@@ -2,7 +2,7 @@
 :- module(spawn_reply_tests,[run/0,live/1]).
 :- use_module(web_prolog,[]).
 :- use_module(distribution,[]).
-:- use_module(actors).
+:- use_module('./actors.pl').
 :- use_module(actor_api).
 :- dynamic diagnostic/2.
 :- multifile distribution:hook_transport_error/2.

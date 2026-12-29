@@ -2,7 +2,7 @@
 
 # SPDX-License-Identifier: MIT
 
-ARG TREALLA_VERSION=v3.14.20
+ARG TREALLA_VERSION=v4.2.12
 
 FROM debian:bookworm-slim AS trealla-build
 ARG TREALLA_VERSION
@@ -11,7 +11,7 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
 RUN git clone --depth 1 --branch "$TREALLA_VERSION" \
-      https://github.com/trealla-prolog/trealla.git trealla \
+      https://github.com/trealla-prolog/trealla-prolog.git trealla \
     && make -C trealla -j"$(nproc)" NOFFI=1 NOTTY=1
 
 FROM debian:bookworm-slim

@@ -1,6 +1,6 @@
 % SPDX-License-Identifier: MIT
 :- module(relay_shared_db_tests,[run/0]).
-:- use_module(actors).
+:- use_module('./actors.pl').
 :- use_module(isolation,[]).
 
 run :-

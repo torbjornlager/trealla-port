@@ -1,6 +1,6 @@
 % SPDX-License-Identifier: MIT
 :- module(remote_alias_tests,[remote_alias_tests/0,remote_alias_live_test/1]).
-:- use_module(actors).
+:- use_module('./actors.pl').
 :- use_module(distribution).
 
 alias_name(Name) :- make_ref(Id),format(atom(Name),'remote_alias_~w',[Id]).

@@ -1,7 +1,7 @@
 % SPDX-License-Identifier: MIT
 :- module(cyclic_answer_tests,[run/0]).
 :- use_module(actor_api).
-:- use_module(actors).
+:- use_module('./actors.pl').
 :- use_module(node,[]).
 :- use_module(answer_terms,[]).
 

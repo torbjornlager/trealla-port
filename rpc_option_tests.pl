@@ -1,6 +1,6 @@
 % SPDX-License-Identifier: MIT
 :- use_module(rpc).
-:- use_module(actors,[make_ref/1]).
+:- use_module('./actors.pl',[make_ref/1]).
 
 :- meta_predicate expect_client_error(0,?,+).
 expect_client_error(Goal,Formal,PI) :-

@@ -4,7 +4,7 @@ services:
       context: ..
       dockerfile: Deployment/Dockerfile
       args:
-        TREALLA_VERSION: ${TREALLA_VERSION:-v3.14.20}
+        TREALLA_VERSION: ${TREALLA_VERSION:-v4.2.12}
     restart: unless-stopped
     init: true
     read_only: true

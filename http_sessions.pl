@@ -1,7 +1,7 @@
 % SPDX-License-Identifier: MIT
 :- module(http_sessions, [session_route/2, session_request/8, close_sessions/1]).
 
-:- use_module(actors, [self/1, send/2, receive/1, receive/2, exit/2]).
+:- use_module('./actors.pl', [self/1, send/2, receive/1, receive/2, exit/2]).
 :- use_module(toplevel_actors, [toplevel_spawn/2, toplevel_call/3, toplevel_next/2,
                                 toplevel_abort/1, toplevel_stop/1, toplevel_halt/1,
                                 toplevel_halt/2]).

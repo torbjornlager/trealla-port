@@ -10,7 +10,7 @@
 set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
-TREALLA_VERSION=${TREALLA_VERSION:-v3.14.20}
+TREALLA_VERSION=${TREALLA_VERSION:-v4.2.12}
 TREALLA_TLS=${TREALLA_TLS:-0}
 case "$TREALLA_TLS" in
     0) DEFAULT_BUILD_DIR=$ROOT/.build/trealla-$TREALLA_VERSION ;;
@@ -23,7 +23,7 @@ BUILD_JOBS=${BUILD_JOBS:-4}
 if [ ! -d "$TREALLA_BUILD_DIR/.git" ]; then
     mkdir -p "$(dirname -- "$TREALLA_BUILD_DIR")"
     git clone --depth 1 --branch "$TREALLA_VERSION" \
-        https://github.com/trealla-prolog/trealla.git "$TREALLA_BUILD_DIR"
+        https://github.com/trealla-prolog/trealla-prolog.git "$TREALLA_BUILD_DIR"
 fi
 
 case "$TREALLA_TLS" in
@@ -33,7 +33,7 @@ esac
 
 TPL_PATH="$TREALLA_BUILD_DIR/tpl"
 VERSION_TERM=$(
-    "$TPL_PATH" -g "current_prolog_flag(version_data,V),writeq(V),nl,halt"
+    TPL_LIBRARY_PATH="$TREALLA_BUILD_DIR/library" "$TPL_PATH" -g "current_prolog_flag(version_data,V),writeq(V),nl,halt"
 )
 
 printf 'Built %s at %s\n' "$VERSION_TERM" "$TPL_PATH"

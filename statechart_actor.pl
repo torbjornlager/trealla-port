@@ -1,6 +1,6 @@
 % SPDX-License-Identifier: MIT
 :- module(statechart_actor,[statechart_spawn/2,statechart_halt/2,statechart_halt/3,raise/1,in/1]).
-:- use_module(actors).
+:- use_module('./actors.pl').
 :- use_module(isolation,[]).
 :- use_module(toplevel_actors,[]).
 :- use_module(server_actor,[]).

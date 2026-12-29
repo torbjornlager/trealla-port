@@ -32,6 +32,7 @@ a client-prepended value cannot displace the address observed by a proxy that
 appends to the header.
 */
 
+:- use_module(runtime_text, [packed_string/1]).
 :- use_module(library(error)).
 
 :- dynamic active_ip_policy/1.
@@ -285,7 +286,7 @@ drop_space([Code|Codes], Rest) :-
 drop_space(Codes, Codes).
 
 text_atom(Value, Value) :- atom(Value), !.
-text_atom(Value, Atom) :- string(Value), !, atom_chars(Atom, Value).
+text_atom(Value, Atom) :- packed_string(Value), !, atom_chars(Atom, Value).
 text_atom(Value, Atom) :- is_list(Value), !, atom_chars(Atom, Value).
 
 lower_atom(Atom, Lower) :-

@@ -4,7 +4,7 @@
 % server_spawn/3-4 and server_upgrade/3 used to reach their runtime
 % implementations unrewritten, so a visitor's source directive ran unchecked.
 :- module(creation_source_policy_tests,[run/0]).
-:- use_module(actors).
+:- use_module('./actors.pl').
 :- use_module(isolation,[]).
 :- use_module(toplevel_actors,[]).
 :- use_module(server_actor,[]).

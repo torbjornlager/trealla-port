@@ -1,6 +1,6 @@
 % SPDX-License-Identifier: MIT
 :- module(public_worker_routing_tests,[run/0]).
-:- use_module(actors).
+:- use_module('./actors.pl').
 :- use_module(toplevel_actors).
 :- use_module(sandbox_policy).
 

@@ -2,7 +2,7 @@
 :- module(peer_topology_tests, [run/0]).
 :- use_module(peer_topology, []).
 :- use_module(distribution, []).
-:- use_module(actors, [make_ref/1]).
+:- use_module('./actors.pl', [make_ref/1]).
 
 run :-
     make_ref(Ref),format(atom(File),'/tmp/peer-topology-~w.pl',[Ref]),

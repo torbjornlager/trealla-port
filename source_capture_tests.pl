@@ -1,6 +1,6 @@
 % SPDX-License-Identifier: MIT
 :- module(source_capture_tests, [run/0]).
-:- use_module(actors).
+:- use_module('./actors.pl').
 :- use_module(isolation, []).
 :- use_module(web_prolog, []).
 :- use_module(node, []).

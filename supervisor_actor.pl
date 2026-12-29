@@ -20,7 +20,7 @@ strategies are one_for_one, one_for_all, and rest_for_one. Child starts may be
 ordinary goals, generic server callbacks, or nested supervisors.
 */
 
-:- use_module(actors).
+:- use_module('./actors.pl').
 :- use_module(server_actor).
 :- use_module(supervisor_startup).
 :- use_module(isolation, [actor_module/2,rewrite_source_options/3]).

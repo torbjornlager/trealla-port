@@ -36,6 +36,7 @@ through a per-actor file.
 policy before actor creation.
 */
 
+:- use_module(runtime_text, [packed_string/1]).
 :- use_module(library(error)).
 :- use_module(library(lists), [append/2]).
 :- use_module(source_policy).
@@ -174,7 +175,7 @@ shared_files_text([File0|Files], Acc, Text) :-
     shared_files_text(Files, Next, Text).
 
 shared_file_atom(File, File) :- atom(File), !.
-shared_file_atom(File, Atom) :- string(File), !, atom_chars(Atom, File).
+shared_file_atom(File, Atom) :- packed_string(File), !, atom_chars(Atom, File).
 shared_file_atom(File, _) :-
     throw(error(type_error(source_sink, File), configure_shared_db/1)).
 
@@ -756,7 +757,7 @@ source_option(src_predicates(PIs)) :-
                 isolation:prepare_actor/4)).
 
 text_source(Text) :- atom(Text), !.
-text_source(Text) :- string(Text), !.
+text_source(Text) :- packed_string(Text), !.
 text_source(Text) :- is_list(Text).
 
 rewrite_source_options([], _, []).
@@ -804,7 +805,7 @@ load_option_text(src_uri(URI), _, Text) :- !,
     fetch_source_uri(URI, Text).
 
 source_text_atom(Text, Text) :- atom(Text), !.
-source_text_atom(Text, Atom) :- string(Text), !, atom_chars(Atom, Text).
+source_text_atom(Text, Atom) :- packed_string(Text), !, atom_chars(Atom, Text).
 source_text_atom(Text, Atom) :- is_list(Text), !,
     ( Text = [C|_], integer(C) -> atom_codes(Atom, Text)
     ; atom_chars(Atom, Text)
@@ -985,7 +986,7 @@ bootstrap_lines(Module, ActorsFile, ToplevelFile,
     bootstrap_line( '\'$actor_load\'([Bad|_]) :- throw(error(domain_error(source_option, Bad), \'$actor_load\'/1)).~n', []),
     bootstrap_line( '\'$actor_text\'(Text0) :- \'$actor_source_atom\'(Text0, Text), open_string(Text, In), setup_call_cleanup(true, \'$actor_read\'(In), close(In)).~n', []),
     bootstrap_line( '\'$actor_source_atom\'(Text, Text) :- atom(Text), !.~n', []),
-    bootstrap_line( '\'$actor_source_atom\'(Text, Atom) :- string(Text), !, atom_chars(Atom, Text).~n', []),
+    bootstrap_line( '\'$actor_source_atom\'(Text, Atom) :- runtime_text:packed_string(Text), !, atom_chars(Atom, Text).~n', []),
     bootstrap_line( '\'$actor_source_atom\'(Text, Atom) :- Text = [C|_], integer(C), !, atom_codes(Atom, Text).~n', []),
     bootstrap_line( '\'$actor_source_atom\'(Text, Atom) :- atom_chars(Atom, Text).~n', []),
     bootstrap_line( '\'$actor_read\'(In) :- read_term(In, Term, []), ( Term == end_of_file -> true ; \'$actor_term\'(Term), \'$actor_read\'(In) ).~n', []),

@@ -1,6 +1,6 @@
 % SPDX-License-Identifier: MIT
 :- module(statechart_invocation_tests,[run/0]).
-:- use_module(actors).
+:- use_module('./actors.pl').
 :- use_module(statechart_actor).
 :- use_module(sandbox_policy,[]).
 :- use_module(isolation,[]).

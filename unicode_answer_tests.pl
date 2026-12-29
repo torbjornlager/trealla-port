@@ -7,7 +7,7 @@
 :- use_module('../swi-prolog-node/prolog/web_prolog/toplevel_actors.pl').
 :- else.
 :- use_module(actor_api).
-:- use_module(actors).
+:- use_module('./actors.pl').
 :- use_module(distribution).
 :- endif.
 

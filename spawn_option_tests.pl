@@ -1,5 +1,5 @@
 % SPDX-License-Identifier: MIT
-:- use_module(actors).
+:- use_module('./actors.pl').
 :- use_module(distribution).
 :- use_module(toplevel_actors).
 

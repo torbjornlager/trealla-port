@@ -1,6 +1,6 @@
 % SPDX-License-Identifier: MIT
 :- module(receiver_lineage_tests,[run/0,race_batch/2,diagnostic_checks/0]).
-:- use_module(actors).
+:- use_module('./actors.pl').
 :- use_module(web_prolog, []).
 :- use_module(receiver_lineage, []).
 :- use_module(namespace_tests, []).

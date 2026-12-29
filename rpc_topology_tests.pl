@@ -3,7 +3,7 @@
 :- use_module(rpc,[]).
 :- use_module(rpc_topology,[]).
 :- use_module(node,[]).
-:- use_module(actors,[make_ref/1]).
+:- use_module('./actors.pl',[make_ref/1]).
 :- use_module(sandbox_policy).
 
 run(Port) :-

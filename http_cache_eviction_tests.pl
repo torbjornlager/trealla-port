@@ -1,6 +1,6 @@
 % SPDX-License-Identifier: MIT
 :- module(http_cache_eviction_tests,[run/0,run/1]).
-:- use_module(actors).
+:- use_module('./actors.pl').
 :- use_module(node).
 :- dynamic paused_exit/2, created/1.
 :- multifile actors:hook_exit/2.

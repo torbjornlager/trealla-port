@@ -1,7 +1,7 @@
 % SPDX-License-Identifier: MIT
 :- use_module(distribution).
-:- use_module(actors).
-:- use_module(websocket).
+:- use_module('./actors.pl').
+:- use_module('./websocket.pl').
 
 distribution_sync_tests :-
     websocket:validate_client_subprotocol([], [optional_subprotocols(['web-prolog-sync-v1']),selected_subprotocol(None)]),

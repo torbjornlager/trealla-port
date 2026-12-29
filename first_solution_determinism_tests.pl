@@ -1,6 +1,6 @@
 % SPDX-License-Identifier: MIT
 :- module(first_solution_determinism_tests,[run/0]).
-:- use_module(actors).
+:- use_module('./actors.pl').
 :- use_module(parallel).
 
 run :-

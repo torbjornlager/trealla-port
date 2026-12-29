@@ -28,7 +28,7 @@ source module, not to this implementation module. A successful upgrade
 replaces the callback without changing the server state.
 */
 
-:- use_module(actors).
+:- use_module('./actors.pl').
 :- use_module(isolation, [actor_module/2,rewrite_source_options/3]).
 
 :- meta_predicate(server_spawn(:, +, -)).

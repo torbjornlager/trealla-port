@@ -5,7 +5,7 @@
 
 % Receiver-side delegated lifetime only. Tokens are scoped to the accepted
 % connection, never global capabilities. No downstream delegation is implied.
-:- use_module(actors, []).
+:- use_module('./actors.pl', []).
 :- use_module(rpc, []).
 :- use_module(auth_policy, [principal_has_capability/2]).
 :- dynamic connection_lineage/2, connection_base/2, closed_connection/1.

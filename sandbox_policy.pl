@@ -59,6 +59,7 @@ does not apply sandbox policy.  This is defense in depth; OS containment is
 still required for an internet-facing node.
 */
 
+:- use_module(runtime_text, [packed_string/1]).
 :- use_module(library(error)).
 :- use_module(integer_relations,[succ/2]).
 :- use_module(supervisor_admission,[supervisor_spec_goals/2]).
@@ -628,7 +629,7 @@ source_text_terms(Text0, Terms) :-
                        read_source_terms(Stream, Terms), close(Stream)).
 
 source_text_atom(Text, Text) :- atom(Text), !.
-source_text_atom(Text, Atom) :- string(Text), !, atom_chars(Atom, Text).
+source_text_atom(Text, Atom) :- packed_string(Text), !, atom_chars(Atom, Text).
 source_text_atom(Text, Atom) :- is_list(Text), !,
     ( Text = [C|_], integer(C) -> atom_codes(Atom, Text)
     ; atom_chars(Atom, Text)
@@ -1548,7 +1549,7 @@ reject_format_meta_call(Format) :-
 
 format_text_atom(Format, Atom) :-
     ( atom(Format) -> Atom = Format
-    ; string(Format) -> string_codes(Format, Codes), atom_codes(Atom, Codes)
+    ; packed_string(Format) -> string_codes(Format, Codes), atom_codes(Atom, Codes)
     ; is_list(Format) -> catch(atom_codes(Atom, Format), _, Atom = '')
     ; Atom = ''
     ).

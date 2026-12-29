@@ -68,9 +68,10 @@ bearer tokens support hashed persistence, expiry, and revocation.
 Inference/stack ceilings and OS-level containment remain necessary.
 */
 
+:- use_module(runtime_text, [packed_string/1]).
 :- use_module(library(dcgs)).
 :- use_module(library(json)).
-:- use_module(actors).
+:- use_module('./actors.pl').
 :- use_module(isolation).
 :- use_module(profile_policy).
 :- use_module(sandbox_policy).
@@ -87,7 +88,7 @@ Inference/stack ceilings and OS-level containment remain necessary.
 :- use_module(statechart_actor, []).
 :- use_module(node).
 :- use_module(rpc, [dispose_namespace_promises/1]).
-:- use_module(websocket).
+:- use_module('./websocket.pl').
 :- use_module(receiver_lineage, []).
 :- use_module(actor_authority, []).
 :- use_module(json_wire,[decode_json_atom/2]).
@@ -1657,5 +1658,5 @@ term_wire_atom(Term, Atom) :-
     format(atom(Atom), '~q', [Copy]).
 
 display_atom(Term, Atom) :- atom(Term), !, Atom = Term.
-display_atom(Term, Atom) :- string(Term), !, atom_chars(Atom, Term).
+display_atom(Term, Atom) :- packed_string(Term), !, atom_chars(Atom, Term).
 display_atom(Term, Atom) :- term_wire_atom(Term, Atom).

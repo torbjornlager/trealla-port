@@ -2,8 +2,13 @@
 
 Status report on porting the simple node from SWI-Prolog to
 [Trealla Prolog](https://github.com/trealla-prolog/trealla)
-(currently tested on v3.14.20; earlier actor/RPC work was also tested on
+(currently tested on v4.2.12; earlier actor/RPC work was also tested on
 v3.13.10, v2.99.12, v2.99.6, and v2.97.13).
+
+Trealla 4 ships its own actors and WebSocket modules. In node source, use
+`use_module('./actors.pl')` and `use_module('./websocket.pl')` to select this
+runtime explicitly. Trealla’s `actor_recv/2` uses unification and can consume
+an open message that a Web Prolog receive must leave pending.
 
 The [Web Prolog language manual](https://github.com/torbjornlager/trinity-demonstrator/blob/main/web/manual.html)
 is the single shared API reference for all nodes. This README is the Trealla
@@ -182,7 +187,7 @@ suite covers the 18 SWI semantics plus private-source and policy integration.
 
 ## Test results
 
-Current native reliability verification uses Trealla v3.14.20. The current
+Current native reliability verification uses Trealla v4.2.12. The current
 node cleanup requires the public `sig_atomic/1` introduced in v3.14.10; the test
 runner requires that version or newer. Earlier manual/interoperability results
 on v3.13.10 and the original 30 tests on v2.99.6/v2.99.12 are historical results.
@@ -195,12 +200,12 @@ Run the isolated unit groups with:
 TPL=/path/to/tpl ./tools/test.sh
 ```
 
-To create a pinned repository-local Trealla v3.14.20 build without replacing a
+To create a pinned repository-local Trealla v4.2.12 build without replacing a
 system installation:
 
 ```sh
 ./tools/build-trealla.sh
-TPL="$PWD/.build/trealla-v3.14.20/tpl" ./tools/test.sh all
+TPL="$PWD/.build/trealla-v4.2.12/tpl" ./tools/test.sh all
 ```
 
 The helper disables TLS by default; the automated matrix uses plain loopback
@@ -223,7 +228,7 @@ reported as skipped; set `TRINITY_NODE_FILE` to the canonical SWI `node.pl` to
 enable it from a different checkout layout.
 
 For an invitation-only deployment, see [Deployment/README.md](Deployment/README.md).
-The bundle pins Trealla v3.14.20, runs it unprivileged and read-only behind
+The bundle pins Trealla v4.2.12, runs it unprivileged and read-only behind
 Caddy, applies container resource limits, exposes only an authenticated route
 allowlist, drains on shutdown, and has an end-to-end smoke test:
 
@@ -902,7 +907,7 @@ name/pid routing is unchanged.
 These tags let the existing synchronous wrappers discard a late reply from a
 timed-out request without confusing it with the next request. Timeout does not
 cancel execution. Browser target updates are kept in actor-local nonbacktrackable
-state because Trealla's `nb_setarg/3` cannot store compound endpoints.
+state alongside the page limit and count.
 
 The public `toplevel_call_synch/3-4` and `toplevel_next_synch/2-3` wrappers now
 support local toplevel pids and registered remote toplevel pids. Ordinary aliases
@@ -1793,7 +1798,7 @@ source preparation/name reuse, immediate termination, and monitor delivery.
 - `offset/2` — skip the first N solutions of a goal (re-exported from
   Trealla's built-in for convenience)
 - `toplevel_next/2` with `limit(NewLimit)` — mid-stream limit change
-  is honoured via a mutable `count/1` cell driven by `nb_setarg/3`
+  is honoured via an actor-local nonbacktrackable page limit
 - Exact-page exhaustion uses `call_cleanup/2` determinism on the original
   goal, matching SWI without an N+1 lookahead or premature side effects
 - Spawn-time private sources through the same `src_text/1`, `src_list/1`, and

@@ -195,8 +195,9 @@ pass, fails (or throws) on failure.  Tests are grouped:
   - t84 managed tokens participate in normal request authentication
 */
 
+:- use_module(runtime_text, [packed_string/1]).
 :- use_module(toplevel_actors).
-:- use_module(actors, [live_actor_count/1,spawn_runtime/3]).
+:- use_module('./actors.pl', [live_actor_count/1,spawn_runtime/3]).
 :- use_module(parallel).
 :- use_module(profile_policy).
 :- use_module(sandbox_policy).
@@ -689,7 +690,7 @@ t155 :-
 %   Mid-stream limit change.  Issues a goal with limit=2 on a
 %   7-element list, then on the second page asks for limit=4.
 %   Expects [a,b] then [c,d,e,f] then [g].  Exercises the
-%   count(N) + nb_setarg/3 path through findnsols/4.
+%   page limit retained across backtracking.
 
 t22 :-
     self(Me),
@@ -2014,7 +2015,7 @@ t152 :-
 
 t153 :-
     format(string(Source), 'p(a). p(b).', []),
-    string(Source),
+    packed_string(Source),
     isolation:load_options_text(user, [src_text(Source)], Text),
     Text == 'p(a). p(b).',
     sandbox_prepare_goal(blacklist, actor, actor_context,

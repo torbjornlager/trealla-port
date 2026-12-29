@@ -1,6 +1,6 @@
 % SPDX-License-Identifier: MIT
 :- module(registration_tests,[registration_tests/0]).
-:- use_module(actors).
+:- use_module('./actors.pl').
 :- use_module(distribution).
 
 fresh_name(Name) :- make_ref(Id),format(atom(Name),'registration_~w',[Id]).

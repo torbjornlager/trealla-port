@@ -1,7 +1,7 @@
 % SPDX-License-Identifier: MIT
 :- module(termination_notification_tests,[run/0,live/1,explicit_live/1,combined_connections_diagnostic/1]).
 :- use_module(actor_api).
-:- use_module(actors).
+:- use_module('./actors.pl').
 :- use_module(distribution).
 :- use_module(web_prolog,[]).
 

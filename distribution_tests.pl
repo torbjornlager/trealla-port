@@ -3,8 +3,8 @@
 /** <module> Integration drivers for native Web Prolog distribution */
 
 :- use_module(distribution).
-:- use_module(actors).
-:- use_module(websocket).
+:- use_module('./actors.pl').
+:- use_module('./websocket.pl').
 
 :- op(200, xfx, @).
 

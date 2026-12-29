@@ -1,6 +1,6 @@
 % SPDX-License-Identifier: MIT
 :- module(http_paging_cleanup_tests,[run/0]).
-:- use_module(actors).
+:- use_module('./actors.pl').
 :- use_module(node).
 :- dynamic startup_fault/1, produced/1.
 :- use_module(resource_policy).

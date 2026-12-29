@@ -34,6 +34,7 @@ retains the URI host for SNI and certificate verification. The explicit
 `allow_unverified_https(true)` escape hatch disables verification.
 */
 
+:- use_module(runtime_text, [packed_string/1]).
 :- use_module(library(error)).
 :- use_module(library(socket), [host_address/3]).
 :- use_module(library(sockets)).
@@ -657,7 +658,7 @@ uri_atom(Input, URI) :-
           throw(error(type_error(atom_or_string, Input), uri_atom/2))).
 
 source_text_atom(Text, Text) :- atom(Text), !.
-source_text_atom(Text, Atom) :- string(Text), !, atom_chars(Atom, Text).
+source_text_atom(Text, Atom) :- packed_string(Text), !, atom_chars(Atom, Text).
 source_text_atom(Text, Atom) :- is_list(Text), !,
     ( Text = [Code|_], integer(Code) -> atom_codes(Atom, Text)
     ; atom_chars(Atom, Text)

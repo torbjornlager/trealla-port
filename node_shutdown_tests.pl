@@ -1,7 +1,7 @@
 % SPDX-License-Identifier: MIT
 :- module(node_shutdown_tests,[run/0,held_cleanup/2]).
 :- use_module(node).
-:- use_module(actors,[make_ref/1]).
+:- use_module('./actors.pl',[make_ref/1]).
 
 run :-
     thread_self(Parent),make_ref(Key),Port=65500,
