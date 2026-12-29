@@ -2,15 +2,24 @@
 :- module(json_wire,[decode_json_atom/2]).
 :- use_module(library(json), []).
 
-% Keep the wire error contract across bundled JSON grammars: older versions
-% decode UTF-16 code units, newer versions combine pairs and fail on lone
-% surrogates. Validate escapes first, then normalize older grammar output.
-% Escaped backslashes and constructed numeric lists stay data.
+% Preserve the wire error even if the grammar fails or throws before
+% reaching a lone surrogate. Parse once before matching the caller's JSON.
 decode_json_atom(Atom, JSON) :-
     atom_chars(Atom, Chars),
-    validate_escapes(Chars, outside),
+    ( possible_surrogate(Atom, Chars) -> validate_escapes(Chars, outside) ; true ),
     once(phrase(json:json_chars(Raw), Chars)),
     scalar_json(Raw, JSON).
+
+% Only a \ud or \uD escape could encode a surrogate. False positives
+% (including escaped backslashes) are resolved by the original scanner.
+% Older sub_atom/5 stops at an embedded NUL. Even on malformed input we
+% must still see later escapes, so use the character list on those engines.
+:- if((atom_codes(Test, [97,0,98]), sub_atom(Test, _, _, _, b))).
+possible_surrogate(Atom, _) :-
+    ( sub_atom(Atom, _, _, _, '\\ud') ; sub_atom(Atom, _, _, _, '\\uD') ).
+:- else.
+possible_surrogate(_, Chars) :- memberchk('\\', Chars).
+:- endif.
 
 % Inspect only JSON string escapes, skipping escaped backslashes and quotes.
 validate_escapes([], _).
@@ -40,6 +49,14 @@ hex_digit(Char, Digit) :-
     ; Code >= 97, Code =< 102 -> Digit is Code-87
     ).
 
+% Probe the loaded grammar once. A scalar-aware reader already does this
+% conversion in string values and keys. Older readers return UTF-16 units.
+:- if((phrase(json:json_chars(Probe), "\"\\uD83D\\uDE00\""),
+       Probe == string(['😀']),
+       \+ phrase(json:json_chars(_), "\"\\uD800\""),
+       \+ phrase(json:json_chars(_), "\"\\uDC00\""))).
+scalar_json(JSON, JSON).
+:- else.
 scalar_json(string(Chars),string(Scalars)) :- !, scalar_chars(Chars,Scalars).
 scalar_json(list(Values),list(Scalars)) :- !, scalar_values(Values,Scalars).
 scalar_json(pairs(Pairs),pairs(Scalars)) :- !, scalar_pairs(Pairs,Scalars).
@@ -62,5 +79,7 @@ scalar_chars([C|Cs],[Scalar|Scalars]) :-
     -> invalid_surrogate
     ; Scalar=C,scalar_chars(Cs,Scalars)
     ).
+:- endif.
+
 invalid_surrogate :-
     throw(error(syntax_error(json_unicode_surrogate),json_wire:decode_json_atom/2)).
