@@ -10,7 +10,7 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates git make gcc libc6-dev libssl-dev \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
-COPY tools/make-trealla.sh tools/websocket-v4.2.12.patch ./tools/
+COPY tools/make-trealla.sh tools/wp_websocket.c ./tools/
 RUN git clone --depth 1 --branch "$TREALLA_VERSION" \
       https://github.com/trealla-prolog/trealla-prolog.git trealla \
     && sh tools/make-trealla.sh trealla -j"$(nproc)" NOFFI=1 NOTTY=1

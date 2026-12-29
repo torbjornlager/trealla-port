@@ -346,14 +346,25 @@ one-byte message encoded with a 16-bit length. Once its reader returns,
 Prolog can no longer inspect the frame headers or the lengths of individual
 continuations.
 
-The [build helper](tools/make-trealla.sh) checks the source file identity
-and applies a [local patch](tools/websocket-v4.2.12.patch) to a generated
-copy of the pinned framing code. The resulting executable adds
-`'$wp_ws_read'/5`. It rejects nonminimal lengths in every frame and checks
-the per-read limit before reading the payload. The ordinary `'$ws_read'/4`
-entry point retains its upstream behavior. The checkout's tracked sources
-are unchanged. Recheck the patch and the frame tests when updating Trealla.
-Versions other than the pinned release build without the extra reader.
+The [build helper](tools/make-trealla.sh) uses Trealla's
+`PORT_BIFS_OBJECT` extension point to register `'$wp_ws_read'/5`. It
+compiles [the node's reader](tools/wp_websocket.c) together with the
+unmodified upstream WebSocket source. No patch is applied. The ordinary
+`'$ws_read'/4` entry point remains available to Trealla's own library.
+
+The node checks the encoded length of each frame and enforces the per-read
+limit before consuming its payload. It assembles non-final fragments so
+that every continuation header remains visible. It hands the final frame
+or control frame to the native reader while retaining the same reader
+reservation. Trealla performs final message decoding and UTF-8 validation,
+including when a character spans fragments.
+
+This is a custom executable. The extension relies on Trealla 4.2.12's
+internal stream state, reader ownership and task resumption conventions.
+When upgrading, review those interfaces and run the cancellation and
+fragmentation tests in [websocket_framing_tests.pl](websocket_framing_tests.pl)
+alongside Trealla's own WebSocket tests. Versions other than the pinned
+release build without the extra reader.
 
 To force Prolog framing, use these options in the server and client processes.
 

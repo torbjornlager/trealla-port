@@ -195,6 +195,10 @@ ws_send(_, Message) :-
 %  Read one complete message. Fragmented data messages are reassembled.
 %  Ping frames are answered automatically and pong frames are skipped.
 
+% With no per-read override the connection limit already is the effective
+% limit. Avoid constructing an option term for every native message.
+ws_receive(ws(Stream, _, native(Max)), Message) :- !,
+    native_receive(Stream, Max, Max, Message).
 ws_receive(WS, Message) :-
     ws_receive(WS, Message, []).
 

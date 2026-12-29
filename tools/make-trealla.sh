@@ -9,13 +9,11 @@ shift
 if [ "$TREALLA_VERSION" != v4.2.12 ]; then
     exec make "$@"
 fi
-if [ "$(git hash-object src/bif_websocket.c)" != 28a2804f04c44ad12862feea261ad9e2d22c87cc ]; then
-    echo "Unexpected Trealla 4.2.12 WebSocket source. Review the node reader patch." >&2
-    exit 1
-fi
+# Trealla accepts a port's own builtin table through PORT_BIFS_OBJECT.
+# Our object includes the unmodified WebSocket translation unit for its
+# internal frame helpers, so do not link a second copy of that unit.
 mkdir -p library/tmp
-cp src/bif_websocket.c library/tmp/wp_websocket.c
-git apply --no-index "$tools/websocket-v4.2.12.patch"
-make "$@" BIF_WEBSOCKET_OBJECT=library/tmp/wp_websocket.o
+cp "$tools/wp_websocket.c" library/tmp/wp_port.c
+make "$@" PORT_BIFS_OBJECT=library/tmp/wp_port.o BIF_WEBSOCKET_OBJECT=
 TPL_LIBRARY_PATH="$PWD/library" ./tpl -q -g \
     "(predicate_property('\$wp_ws_read'(_,_,_,_,_), built_in)->halt(0);halt(1))"

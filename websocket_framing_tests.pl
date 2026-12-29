@@ -12,9 +12,36 @@ run :-
     -> canonical_lengths(native), pair(activation(native)),
        early_limit([129,3], payload_too_large),
        early_limit([1,2,65,66,128,1], message_limit(2)),
-       early_limit([138,3], payload_too_large)
+       early_limit([138,3], payload_too_large),
+       interrupted_fragments
     ; pair(activation(prolog)) ),
     writeln('WebSocket framing and message limits: ok').
+
+% Cancel a task before every byte of three differently masked fragments.
+% The euro sign spans all three. The replacement reader must pick up the
+% header, mask, partial payload and UTF-8 sequence at the point of takeover.
+interrupted_fragments :-
+    Bytes = [1,130,1,2,3,4,64,224, 0,129,255,0,1,2,125,
+             128,130,77,88,0,0,225,26],
+    length(Bytes, N), Last is N-1,
+    forall(between(0, Last, I),
+           (length(Prefix,I), append(Prefix,Rest,Bytes),
+            pair(interrupt_read(Prefix,Rest)))).
+
+interrupt_read(Prefix, Rest, A, B) :-
+    ws_open(B, WS, [role(server),framing(auto)]),
+    write_wire(A, Prefix),
+    setup_call_cleanup(task_create(ws_receive(WS,_), Task),
+        ( run_reader_tasks,
+          catch(ws_receive(WS,_),
+                error(permission_error(input,busy_stream,_),_), Busy=true),
+          Busy == true ),
+        ( task_cancel(Task), run_reader_tasks )),
+    write_wire(A, Rest),
+    ws_receive(WS, text('A€B')).
+
+run_reader_tasks :-
+    ( task_recv(_, [any([]),timeout(0.01)]) -> true ; true ).
 
 % Only the header of the offending frame is sent. A reader that waits for
 % payload bytes would report unexpected_eof instead of the limit error.
