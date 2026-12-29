@@ -114,6 +114,14 @@ run_tpl_goal() {
 }
 
 run_unit() {
+    run_with_timeout "receive compiler and mailbox (saved)" \
+        "$TPL" -g "(consult('$ROOT/saved_tests.pl'),saved_tests:run(new)->halt(0);halt(1))"
+    run_with_timeout "receive compiler and mailbox (body)" \
+        "$TPL" -g "(consult('$ROOT/body_tests.pl'),body_tests:run(new)->halt(0);halt(1))"
+    run_with_timeout "receive compiler and mailbox (dispatch)" \
+        "$TPL" -g "(consult('$ROOT/dispatch_tests.pl'),dispatch_tests:run(new)->halt(0);halt(1))"
+    run_with_timeout "receive compiler and mailbox (literal)" \
+        "$TPL" -g "(consult('$ROOT/literal_tests.pl'),literal_tests:run(compiled)->halt(0);halt(1))"
     run_with_timeout "Same-node RPC and portable remote sandbox source" \
         "$TPL" -g "consult('$ROOT/remote_portability_tests.pl'),(catch(remote_portability_tests:run,E,(writeq(E),nl,fail))->halt;halt(1))"
     run_with_timeout "Owner-supplied private peer dial topology" \

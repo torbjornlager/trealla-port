@@ -304,6 +304,7 @@ actor_application_predicates(Pid, PIs) :-
     ( actor_source_module(Pid, Module)
     -> findall(PI,
            (call_in_module(Module, '$actor_source_pi'(PI)),
+            PI \== '$actor_unpack'/1,
             \+call_in_module(Module, '$actor_shared_pi'(PI))), Raw),
        sort(Raw, PIs)
     ; PIs = []
@@ -1012,6 +1013,11 @@ bootstrap_lines(Module, ActorsFile, ToplevelFile,
     % receiving actor's module. The local bridge also survives source copying.
     bootstrap_line( '\'$actor_qualify_goal\'(receive(Clauses), \'$actor_receive\'(Clauses,[])) :- var(Clauses), !.~n', []),
     bootstrap_line( '\'$actor_qualify_goal\'(receive(Clauses,Options), \'$actor_receive\'(Clauses,Options)) :- var(Clauses), !.~n', []),
+    % Keep this helper local. Ground sends have no output bindings, so
+    % their temporary routing frames can be unwound before the tail call.
+    % Open messages and addresses must retain ordinary send semantics.
+    bootstrap_line( '\'$actor_loop_send\'(send,Pid,Message) :- !, (integer(Pid), ground(Message) -> \\+ \\+ send(Pid,Message) ; send(Pid,Message)).~n', []),
+    bootstrap_line( '\'$actor_loop_send\'(\'!\',Pid,Message) :- (integer(Pid), ground(Message) -> \\+ \\+ (Pid ! Message) ; Pid ! Message).~n', []),
     bootstrap_line( '\'$actor_receive\'(Clauses0,Options0) :- \'$actor_qualify_receive\'(Clauses0,Clauses), \'$actor_qualify_receive_options\'(Options0,Options), actors:receive_qualified(~q:Clauses,Options).~n', [Module]),
     bootstrap_line( '\'$actor_qualify_goal\'(receive({}), actors:receive_empty) :- !.~n', []),
     bootstrap_line( '\'$actor_qualify_goal\'(receive(Clauses0), receive(~q:Clauses)) :- !, \'$actor_qualify_receive\'(Clauses0, Clauses).~n', [Module]),
@@ -1139,7 +1145,7 @@ bootstrap_lines(Module, ActorsFile, ToplevelFile,
     bootstrap_line( '\'$actor_sandbox_spawn\'(M,P,C,A,Goal,Pid,Options0) :- \'$actor_materialize_source_predicates\'(Options0,Options), sandbox_policy:sandbox_spawn(M,P,C,A,Goal,Pid,Options).~n', []),
     bootstrap_line( '\'$actor_toplevel_spawn\'(Pid,Options0) :- \'$actor_materialize_source_predicates\'(Options0,Options), toplevel_actors:toplevel_spawn(Pid,Options).~n', []),
     bootstrap_line( '\'$actor_copy_predicates\'([], []).~n', []),
-    bootstrap_line( '\'$actor_copy_predicates\'([Name/Arity|PIs], Terms) :- PI = Name/Arity, \'$actor_source_pi\'(PI), !, functor(Head,Name,Arity), \'$actor_dynamic_terms\'(PI,Declarations), findall(Term, (clause(~q:Head,Body0), \'$actor_strip_source_module\'(Body0,Body), \'$actor_clause_term\'(Head,Body,Term)), Here), append(Declarations,Here,Current), \'$actor_copy_predicates\'(PIs,Rest), append(Current,Rest,Terms).~n', [Module]),
+    bootstrap_line( '\'$actor_copy_predicates\'([Name/Arity|PIs], Terms) :- PI = Name/Arity, Name \\== \'$actor_unpack\', \'$actor_source_pi\'(PI), !, functor(Head,Name,Arity), \'$actor_dynamic_terms\'(PI,Declarations), findall(Term, (clause(~q:Head,Stored), sandbox_policy:restore_receive(~q,Stored,Body0), \'$actor_strip_source_module\'(Body0,Body), \'$actor_clause_term\'(Head,Body,Term)), Here), append(Declarations,Here,Current), \'$actor_copy_predicates\'(PIs,Rest), append(Current,Rest,Terms).~n', [Module,Module]),
     bootstrap_line( '\'$actor_copy_predicates\'([PI|_], _) :- throw(error(existence_error(procedure,PI), src_predicates/1)).~n', []),
     bootstrap_line( '\'$actor_dynamic_terms\'(PI, Terms) :- ( \'$actor_dynamic_pi\'(PI) -> Dynamic=[(:- dynamic(PI))] ; Dynamic=[] ), ( \'$actor_discontiguous_pi\'(PI) -> append(Dynamic,[(:- discontiguous(PI))],Terms) ; Terms=Dynamic ).~n', []),
     bootstrap_line( '\'$actor_strip_source_module\'(Term, Term) :- var(Term), !.~n', []),

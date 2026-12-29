@@ -495,8 +495,113 @@ prepare_source_options(Mode, Profile, Options0, Options, AppPIs) :-
     source_predicate_indicators(Terms, AppPIs),
     validate_rewrite_source_terms(Mode, Profile, actor_context, AppPIs,
                                   Terms, Rewritten),
-    ( Rewritten == [] -> Options = PlainOptions
-    ; Options = [src_list(Rewritten)|PlainOptions]
+    body_rules(Mode, Rewritten, AppPIs, Rules),
+    ( Rules == [] -> Options = PlainOptions
+    ; Options = [src_list(Rules)|PlainOptions]
+    ).
+
+% Specialize only a closed pair of rules with a first-argument base case.
+% Keep the original head and the first =/2 observable on every public call.
+% Only an already selected, ground value can enter the extra clause.
+body_rules(whitelist, [Base, (Head :- Body)], PIs,
+           [Base, (Head :- Public), ('$actor_unpack'(Fast) :- Loop)]) :-
+    nonvar(Body), Body = (First, Rest), nonvar(First),
+    First = (S = Value), var(S), compound(Value),
+    source_head(Base, Stop), functor(Head,F,A), A >= 2, functor(Stop,F,A),
+    arg(1,Stop,End), integer(End),
+    builtin_in_source((=)/2,PIs), builtin_in_source((==)/2,PIs),
+    builtin_in_source(findall/3,PIs),
+    Head =.. [_|Args], payload_position(Args,S,1,Index), Index > 1,
+    term_variables(Head,Variables), length(Variables,A),
+    term_variables((Value,Rest),Later), \+ same_variable(Later,S),
+    term_variables(Value,Fields), Fields = [_|_],
+    \+ (member(Y,Fields),same_variable(Variables,Y)),
+    body_tail(Rest,Other,Worker,End,Index,Head,Fields,Head,PIs),
+    Public = (First,Other),
+    copy_term((Head,S,Value,Worker),(Fast,X,Pattern,Loop)), X = Pattern, !.
+body_rules(_, Rules, _, Rules).
+
+% The rest of the head must be linear variables. The slot is S or f(S).
+payload_position([Arg|Args],S,I,Index) :-
+    (   Arg == S ; compound(Arg), functor(Arg,_,1), arg(1,Arg,X), X == S ), !,
+    all_vars(Args), Index = I.
+payload_position([Arg|Args],S,I,Index) :-
+    var(Arg), J is I+1, payload_position(Args,S,J,Index).
+all_vars([]).
+all_vars([X|Xs]) :- var(X), all_vars(Xs).
+
+body_tail((Wait,Call),(Inline,Branch),Worker,End,I,Head,Fields,Seen,PIs) :-
+    nonvar(Wait), Wait = Mod:Entry, Mod == actors, nonvar(Entry),
+    Entry = '$receive_binding'(Pat,Form), nonvar(Call),
+    functor(Head,F,A), functor(Call,F,A), arg(1,Call,K), arg(I,Call,X),
+    var(X), term_variables(Pat,Vars), same_variable(Vars,X),
+    term_variables(Seen,Earlier), \+ same_variable(Earlier,X),
+    scalar_fields(Fields,Seen), !,
+    compound_wait(Pat,Form,_,Inline),
+    % Trealla marks the final goal of a parsed term as a tail call.
+    % Read only a constant template, never interpolate application text.
+    read_term_from_atom('''$actor_unpack''(_).',Next,[]),
+    Next = '$actor_unpack'(Call),
+    body_branch(K,End,X,Call,Next,Branch),
+    (   Vars = [Only], Only == X, acyclic_term(Pat),
+        counter_bound(Seen,K), builtin_in_source((is)/2,PIs)
+    ->  payload_step(Pat,X,K,End,Call,Next,Branch,Worker)
+    ;   Worker = (Inline,Branch)
+    ).
+body_tail((A,B),(A,C),(A,D),End,I,Head,Fields,Seen,PIs) :-
+    nonvar(B), body_tail(B,C,D,End,I,Head,Fields,(Seen,A),PIs).
+
+% Inspect only unconditional prefix goals. A successful is/2 fixes the
+% counter before the receive. No unbound argument can skip the base case.
+counter_bound((Earlier,Goal),K) :-
+    (   nonvar(Goal), Goal = (Lhs is _), Lhs == K
+    ->  true
+    ;   nonvar(Earlier), counter_bound(Earlier,K)
+    ).
+
+% Only the private copy gets this tail. The sole variable of the pattern
+% is fresh. A successful protected read commits exactly one ground,
+% acyclic value. On a miss use the full wait and the original dispatch.
+payload_step(Pat,X,K,End,Call,Next,Branch,
+    ( ( sandbox_policy:'$payload_depth'
+      -> findall(X,actors:payload_read(Pat,X),Answers)
+      ;  Answers = [] ),
+      ( Answers == []
+      -> actors:'$receive_pattern'(Pat), Branch
+      ;  Answers = [X], (K == End -> Call ; Next)
+      )
+    )).
+
+'$payload_depth' :- statistics(choices,Depth), Depth < 255.
+
+body_branch(K,End,X,Call,Next,
+            ( sandbox_policy:'$ordinary_call'(K,End,X)
+            -> Call ; Next )).
+'$ordinary_call'(K,End,X) :-
+    \+ (integer(K), K \== End, acyclic_term(X), ground(X)).
+
+public_tail(Branch,Call) :-
+    nonvar(Branch), Branch = (If ; _), nonvar(If),
+    If = (Guard -> Call),
+    nonvar(Guard), Guard = M:Goal, M == sandbox_policy, nonvar(Goal),
+    Goal = '$ordinary_call'(K,End,X), nonvar(Call),
+    body_branch(K,End,X,Call,'$actor_unpack'(Call),Expected),
+    Branch == Expected, !.
+public_tail(Call,Call).
+
+% Before any checked mutation, prepend a permanent forwarding rule.
+% This check is on mutation, not at each receive. Dispatch and invalidation
+% then use the same logical update view as other calls into the actor.
+changing(Module) :-
+    (   current_predicate(Module:'$actor_source_pi'/1),
+        call(Module:'$actor_source_pi'('$actor_unpack'/1)),
+        call(Module:clause('$actor_unpack'(Stored),Body))
+    ->  (   Body == (!,Stored)
+        ->  true
+        ;   functor(Stored,F,A), functor(Public,F,A),
+            asserta(Module:('$actor_unpack'(Public) :- !, Public))
+        )
+    ;   true
     ).
 
 materialize_source_options([], [], []).
@@ -585,9 +690,209 @@ validate_rewrite_source_term(Mode, Profile, Module, AppPIs,
     check_clause_head(Head),
     profile_check_goal(Profile, Body0),
     sandbox_check_goal_(Mode, Profile, Module, AppPIs, Body0),
-    rewrite_goal(Mode, Profile, Module, AppPIs, Body0, Body).
+    rewrite_goal(Mode, Profile, Module, AppPIs, Body0, Checked),
+    compile_receive(Head, Checked, AppPIs, Body).
 validate_rewrite_source_term(_Mode, _Profile, _Module, _AppPIs, Fact, Fact) :-
     check_clause_head(Fact).
+
+% After sandbox validation and rewriting, move only direct recursive calls out of the
+% last literal receive. All prefixes (including cuts) stay inside call/1.
+% The selector has no access to the private tag until a message commits.
+compile_receive(Head, Body, Compiled) :-
+    compile_receive(Head, Body, [], Compiled).
+
+compile_receive(Head, Body, PIs, Compiled) :-
+    functor(Head, F, A),
+    receive_suffix(compile(F,A), Body, Compiled, _, source(PIs,Head,Head)), !.
+compile_receive(_, Body, _, Body).
+
+% Hide the generated dispatch from clause/2 and src_predicates/1. Walk the
+% same spine and check tag identity without binding any source variables.
+restore_receive(M, Body, Source) :-
+    receive_suffix(restore(M), Body, Source, _, []), !.
+restore_receive(_, Body, Body).
+
+% A blocking arm with only a recursive call has no alternative success
+% path. A private entry point doubles as the marker for source recovery.
+% Keep the two source forms distinguishable for reflection and export.
+blocking_arm(Goal, Head, Action) :-
+    nonvar(Goal), Goal = receive(Block), nonvar(Block), Block = {Arm},
+    nonvar(Arm), Arm = (Head -> Action), nonvar(Head), \+ functor(Head, if, 2).
+
+receive_suffix(compile(F,A), Goal, (Wait,Call), direct, Context) :-
+    blocking_arm(Goal, Head, Call), nonvar(Call), functor(Call,F,A), !,
+    binding_entry(Head, Call, Context, arm, '$receive_pattern'(Head), Wait).
+receive_suffix(compile(F,A), Body, (Wait,Call), direct, Context) :-
+    nonvar(Body), Body = (First,Call), nonvar(Call), functor(Call,F,A),
+    blocking_arm(First, Head, Action), Action == true,
+    Context = source(PIs,_,_), builtin_in_source(true/0, PIs), !,
+    binding_entry(Head, Call, Context, then, '$receive_then'(Head), Wait).
+receive_suffix(restore(M), Body, Source, direct, _) :-
+    nonvar(Body), Body = (First,Action), nonvar(First),
+    original_entry(First, Entry), public_tail(Action,Call),
+    (   (Entry = '$receive_pattern'(Head) ; Entry = '$receive_binding'(Head,Form), Form == arm)
+    ->  Source = receive(M:{Head -> M:Call})
+    ;   (Entry = '$receive_then'(Head) ; Entry = '$receive_binding'(Head,Form), Form == then),
+        Source = (receive(M:{Head -> M:true}),Call)
+    ), !.
+receive_suffix(Mode, Body, Result, Kind, Context) :-
+    nonvar(Body),
+    (   Mode = restore(M), Body = (Select,Dispatch),
+        nonvar(Dispatch), Dispatch = (Test -> _ ; _),
+        nonvar(Test), Test = (Tag == First), First == 1, var(Tag),
+        receive_select(restore(M), Select, Result, Tag, 1, _, Dispatch, EndCases),
+        EndCases == true
+    ->  Kind = tagged
+    ;   Body = (Prefix,Tail)
+    ->  Result = (Left,Rest),
+        ( Context = source(App,Clause,Seen)
+        -> Next = source(App,Clause,(Seen,Prefix))
+        ;  Next = Context ),
+        receive_suffix(Mode, Tail, Rest, Kind, Next),
+        loop_prefix(Kind, Mode, Context, Prefix, Left)
+    ;   Mode = compile(_,_),
+        receive_select(Mode, Body, Wait, _, 1, End, Cases, true),
+        End > 1, Kind = tagged, Result = (Wait,Cases)
+    ).
+
+% Test identity only. A variable in the clause head or any prefix goal
+% may already be bound, shared with the caller or constrained.
+binding_entry(Head, Call, source(PIs,Clause,Seen), Form, _, Wait) :-
+    term_variables(Head, Vars), Vars = [_|_],
+    term_variables(Call, Next), term_variables(Seen, Earlier),
+    member(X,Vars), same_variable(Next,X), \+ same_variable(Earlier,X), !,
+    (   compound_slot(Clause, Call, Vars, Earlier, Seen),
+        builtin_in_source(findall/3, PIs),
+        builtin_in_source((==)/2, PIs), builtin_in_source((=)/2, PIs)
+    ->  compound_wait(Head, Form, _, Wait)
+    ;   Wait = actors:'$receive_binding'(Head,Form)
+    ).
+binding_entry(_, _, _, _, Entry, actors:Entry).
+
+% The current clause can unpack a compound in this argument. This is
+% only a placement hint. Never narrow the received pattern or alter
+% the recursive call. Another clause might accept a different shape.
+compound_slot(Clause, Call, Vars, Earlier, Seen) :-
+    functor(Clause, _, N), between(1,N,I),
+    arg(I, Clause, Pattern), compound(Pattern),
+    arg(I, Call, X), var(X), same_variable(Vars,X),
+    \+ same_variable(Earlier,X),
+    term_variables(Pattern, Fields), scalar_fields(Fields, Seen), !.
+
+% Retaining a nested heap term in the next frame can make inlining
+% more expensive. Look for positive evidence that each field is used
+% as a scalar. This is a cost heuristic only, never a run-time test.
+scalar_fields([], _).
+scalar_fields([X|Xs], Seen) :-
+    scalar_use(Seen, X), scalar_fields(Xs, Seen).
+
+% Seen is the left spine (clause head, first goal), second goal, ...
+% Inspect only the preceding goals, without calling or binding them.
+scalar_use((Earlier,Goal), X) :-
+    (   nonvar(Goal), scalar_goal(Goal, X)
+    ->  true
+    ;   nonvar(Earlier), scalar_use(Earlier, X)
+    ).
+
+scalar_goal(_ is Expr, X) :-
+    term_variables(Expr, Vars), same_variable(Vars,X).
+scalar_goal(Test, X) :-
+    functor(Test,F,1), memberchk(F,[atom,atomic,integer,float,number]),
+    arg(1,Test,Y), X == Y.
+
+% Collect in the calling frame. Returning a compound through a helper's
+% output argument keeps its frame alive across the recursive call.
+% Match and commit remain in actors:binding_read/1. Only a read that
+% did not commit may fall back to the ordinary receiver.
+compound_wait(Head, Form, Answers,
+    ( sandbox_policy:'$receive_collect'(Head,Form)
+    -> findall(Head, actors:binding_read(Head), Answers),
+       ( Answers == [] -> actors:'$receive_pattern'(Head) ; Answers = [Head] )
+    ;  actors:'$receive_pattern'(Head)
+    )).
+
+'$receive_collect'(Head, _) :-
+    % Same collector limit as actors:'$receive_binding'/2.
+    acyclic_term(Head), statistics(choices, Depth), Depth < 255.
+
+original_entry(Mod:Entry, Entry) :- Mod == actors, nonvar(Entry).
+original_entry(Wait, '$receive_binding'(Head,Form)) :-
+    Wait = (If ; _), nonvar(If), If = (Gate -> Steps),
+    nonvar(Gate), Gate = M:Marker, M == sandbox_policy,
+    nonvar(Marker), Marker = '$receive_collect'(Head,Form),
+    nonvar(Steps), Steps = (Find,_), nonvar(Find), Find = findall(_,_,Answers),
+    var(Answers), compound_wait(Head, Form, Answers, Expected), Wait == Expected.
+
+same_variable([Y|_], X) :- X == Y, !.
+same_variable([_|Ys], X) :- same_variable(Ys, X).
+
+% Only the outer conjunction of a direct loop can use this entry.
+% Keep the original spelling, and never replace an application predicate.
+loop_prefix(direct, compile(_,_), source(PIs,_,_), Goal, '$actor_loop_send'(Name,P,M)) :-
+    nonvar(Goal), functor(Goal,Name,2), (Name == send ; Name == '!'),
+    builtin_in_source(Name/2, PIs), !, arg(1,Goal,P), arg(2,Goal,M).
+loop_prefix(direct, restore(_), _, Goal, Source) :-
+    nonvar(Goal), Goal = '$actor_loop_send'(Name,P,M), (Name == send ; Name == '!'), !,
+    Source =.. [Name,P,M].
+loop_prefix(_, _, _, Goal, Goal).
+
+builtin_in_source(PI, PIs) :-
+    \+ memberchk(PI, PIs), isolation:shared_db_predicates(Shared),
+    \+ memberchk(PI, Shared).
+
+receive_select(Mode, Select, Result, T, I, K, D, Rest) :-
+    nonvar(Select),
+    (   Select = receive(Block)
+    ->  Result = receive(Out),
+        receive_block(Mode, Block, Out, T, I, K, D, Rest)
+    ;   Select = receive(Block,Options), is_list(Options),
+        Result = receive(Out,NewOptions),
+        receive_block(Mode, Block, Out, T, I, J, D, Mid),
+        receive_options(Mode, Options, NewOptions, T, J, K, Mid, Rest)
+    ).
+
+% The actor loader qualifies the block and the original branch calls
+% between these two passes.
+receive_block(Mode, Block, Out, T, I, J, D, Rest) :-
+    nonvar(Block),
+    (   Mode = restore(M)
+    ->  Block = Module:Braces, Module == M, Out = M:{NewArms}
+    ;   Block = Braces, Out = {NewArms}
+    ),
+    nonvar(Braces), Braces = {Arms},
+    receive_arms(Mode, Arms, NewArms, T, I, J, D, Rest).
+
+receive_arms(Mode, Arms, Result, T, I, K, D, Rest) :-
+    nonvar(Arms),
+    (   Arms = (Left;Right)
+    ->  Result = (L;R),
+        receive_arms(Mode, Left, L, T, I, J, D, Mid),
+        receive_arms(Mode, Right, R, T, J, K, Mid, Rest)
+    ;   Arms = (Head -> Goal), Result = (Head -> New),
+        receive_branch(Mode, Goal, New, T, I, K, D, Rest)
+    ).
+
+receive_options(_, [], [], _, I, I, D, D).
+receive_options(Mode, [O|Os], [N|Ns], T, I, K, D, Rest) :-
+    nonvar(O),
+    (   O = on_timeout(Goal)
+    ->  N = on_timeout(New), receive_branch(Mode, Goal, New, T, I, J, D, Mid)
+    ;   O = N, I = J, D = Mid
+    ),
+    receive_options(Mode, Os, Ns, T, J, K, Mid, Rest).
+
+receive_branch(Mode, Goal, New, T, I, K, D, Rest) :-
+    nonvar(Goal), Goal = (Prefix,Tail), !, New = (Prefix,Last),
+    receive_branch(Mode, Tail, Last, T, I, K, D, Rest).
+receive_branch(compile(F,A), Call, sandbox_policy:'$receive_tag'(T,I), T,I,J,
+               (T == I -> Call ; Rest), Rest) :-
+    nonvar(Call), functor(Call,F,A), !, J is I+1.
+receive_branch(restore(M), Goal, M:Call, T,I,J, D, Rest) :-
+    Goal == sandbox_policy:'$receive_tag'(T,I),
+    nonvar(D), D = (Test -> Call ; Rest), Test == (T == I), !, J is I+1.
+receive_branch(_, Goal, Goal, _, I, I, D, D).
+
+'$receive_tag'(I,I).
 
 safe_source_directive(dynamic(PI)) :- !, check_mutable_pi(PI).
 safe_source_directive(discontiguous(PI)) :- !,
@@ -931,22 +1236,22 @@ sandbox_assertz(M,P,C,A,Clause,Ref) :- guarded_assert_ref(assertz,M,P,C,A,Clause
 
 sandbox_retract(_Mode, _Profile, Module, _AppPIs, Head) :-
     check_clause_head(Head), context_module(Module, RuntimeModule),
-    call(RuntimeModule:retract(Head)).
+    changing(RuntimeModule), call(RuntimeModule:retract(Head)).
 
 sandbox_retractall(_Mode, _Profile, Module, _AppPIs, Head) :-
     check_clause_head(Head), context_module(Module, RuntimeModule),
-    call(RuntimeModule:retractall(Head)).
+    changing(RuntimeModule), call(RuntimeModule:retractall(Head)).
 
 sandbox_abolish(_Mode, _Profile, Module, _AppPIs, PI) :-
     check_mutable_pi(PI), context_module(Module, RuntimeModule),
-    call(RuntimeModule:abolish(PI)).
+    changing(RuntimeModule), call(RuntimeModule:abolish(PI)).
 
 % Trealla's native abolish/2 takes an option list, unlike the ISO/SWI
 % Name,Arity form exposed by the Web Prolog profile. Normalize that portable
 % form to abolish/1 so it cannot escape the actor's private module.
 sandbox_abolish(_Mode, _Profile, Module, _AppPIs, Name, Arity) :-
     check_mutable_pi(Name/Arity), context_module(Module, RuntimeModule),
-    call(RuntimeModule:abolish(Name/Arity)).
+    changing(RuntimeModule), call(RuntimeModule:abolish(Name/Arity)).
 
 sandbox_supervisor_call(Mode,Profile,Module,AppPIs,Goal) :-
     profile_check_goal(Profile,Goal),
@@ -1065,7 +1370,7 @@ guarded_assert(Operation, Mode, Profile, Module, AppPIs, Clause0) :-
     ; Clause = Clause0
     ),
     context_module(Module, RuntimeModule),
-    Goal =.. [Operation, Clause], call(RuntimeModule:Goal).
+    changing(RuntimeModule), Goal =.. [Operation, Clause], call(RuntimeModule:Goal).
 
 guarded_assert_ref(Operation, Mode, Profile, Module, AppPIs, Clause0, Ref) :-
     check_asserted_clause_head(Clause0),
@@ -1076,7 +1381,7 @@ guarded_assert_ref(Operation, Mode, Profile, Module, AppPIs, Clause0, Ref) :-
     ; Clause = Clause0
     ),
     context_module(Module, RuntimeModule),
-    Goal =.. [Operation, Clause, Ref], call(RuntimeModule:Goal).
+    changing(RuntimeModule), Goal =.. [Operation, Clause, Ref], call(RuntimeModule:Goal).
 
 % HTTP client/control resolution must not move database guards into node.
 call_in_context(http_context, Goal) :- !, node:run_http_query(Goal).
@@ -1102,6 +1407,8 @@ throw_sandbox(Action, Subject, Category) :-
 
 forbidden_goal(Goal, Category) :- callable(Goal), functor(Goal,N,A), forbidden_pi(N/A,Category).
 
+forbidden_pi('$actor_unpack'/1,private_helper).
+forbidden_pi('$actor_loop_send'/3,private_helper).
 forbidden_pi(open/3,stream_io). forbidden_pi(open/4,stream_io).
 forbidden_pi(close/1,stream_io). forbidden_pi(close/2,stream_io).
 forbidden_pi(current_input/1,stream_io). forbidden_pi(current_output/1,stream_io).
@@ -1333,9 +1640,10 @@ sandbox_clause(_Mode, _Profile, Module, _AppPIs, Head, Body) :-
     functor(Head, Name, Arity),
     context_module(Module, RuntimeModule),
     PI = Name/Arity,
-    ( call(RuntimeModule:'$actor_source_pi'(PI))
+    ( Name \== '$actor_unpack', call(RuntimeModule:'$actor_source_pi'(PI))
     -> call(RuntimeModule:clause(Head, Stored)),
-       restore_clause_body(RuntimeModule, Stored, Body)
+       restore_receive(RuntimeModule, Stored, Original),
+       restore_clause_body(RuntimeModule, Original, Body)
     ; throw(error(permission_error(access, procedure, Head), clause/2))
     ).
 

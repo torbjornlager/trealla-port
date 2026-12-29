@@ -1048,6 +1048,10 @@ Pid ! Message :-
 
 %!  send(+PidOrName, +Message) is det.
 
+% Both registries accept only atom names. Integer PIDs cannot be
+% qualified addresses. They still go through the normal delivery hooks.
+send(Pid, Message) :-
+    integer(Pid), !, send_target(Pid, Message).
 send(Pid, Message) :-
     send_address_check(Pid),
     actor_send(Pid, Message).
@@ -1100,10 +1104,12 @@ actor_send(Name, Message) :-
     registered_service(Name, Pid),
     !,
     actor_send(Pid, Message).
-actor_send(Pid, Message) :-
+actor_send(Pid, Message) :- send_target(Pid, Message).
+
+send_target(Pid, Message) :-
     hook_send(Pid, Message),
     !.
-actor_send(Pid, Message) :-
+send_target(Pid, Message) :-
     ( actor_thread(Pid, Thread) ->
         catch(thread_send_message(Thread, Message), _, true)
     ; logical_pid(Pid) ->
@@ -1207,9 +1213,37 @@ logical_pid(Pid) :-
 %   command sent immediately after it.
 
 discard_deferred(Test) :-
-    deferred_list(Deferred),
-    discard_deferred_(Deferred, Test, Kept),
-    deferred_put(Kept).
+    (   predicate_property(sig_atomic(_), defined)
+    ->  saved_snapshot(Version, Cells),
+        discard_ids(Cells, Test, Drop),
+        ( Drop == [] -> true ; sig_atomic(prune_cells(Version, Cells, Drop)) )
+    ;   deferred_list(Deferred),
+        discard_deferred_(Deferred, Test, Kept),
+        deferred_put(Kept)
+    ).
+
+% Test detached copies outside the protected region. A callback can read
+% the mailbox. Prune only the original delivery IDs from the current FIFO.
+discard_ids([], _, []).
+discard_ids([cell(Id, Msg)|Cells], Test, Drop) :-
+    ( call(Test, Msg) -> Drop = [Id|Rest] ; Drop = Rest ),
+    discard_ids(Cells, Test, Rest).
+
+prune_cells(Version, Cells, Drop) :-
+    (   nb_getval('$actor_deferred', ready(Version,_))
+    ->  Last = Version, Current = Cells
+    ;   snapshot(Last, Current)
+    ),
+    keep_cells(Current, Drop, Rest),
+    store_prefix(Last, Rest).
+
+keep_cells([], _, []) :- !.
+keep_cells(Cells, [], Cells) :- !.
+keep_cells([cell(Id, Msg)|Cells], [D|Ds], Kept) :-
+    (   Id < D -> Kept = [cell(Id, Msg)|Rest], keep_cells(Cells, [D|Ds], Rest)
+    ;   Id =:= D -> keep_cells(Cells, Ds, Kept)
+    ;   keep_cells([cell(Id, Msg)|Cells], Ds, Kept)
+    ).
 
 discard_deferred_([], _, []).
 discard_deferred_([Message|Messages], Test, Kept) :-
@@ -1236,14 +1270,144 @@ receive_empty :-
 receive_qualified(Clauses, Options) :-
     check_committed_exit,
     thread_self(Mailbox),
-    deferred_list(Deferred),
-    (   select_deferred(Deferred, Clauses, Body, Rest)
-    ->  deferred_put(Rest),
-        call(Body)
-    ;   receive_loop(Mailbox, Clauses, Options, Deferred)
+    % Only the sig_atomic path creates these descriptors. Older engines
+    % store a plain list and keep their original selection semantics.
+    (   nb_current('$actor_deferred', State), nonvar(State),
+        ( State = ready(_,_) ; State = pending(_,_,_) )
+    ->  receive_ready(State, Mailbox, Clauses, Options)
+    ;   predicate_property(sig_atomic(_), defined)
+    ->  sig_atomic(mailbox_ready(Last, Flag)),
+        receive_ready(ready(Last,Flag), Mailbox, Clauses, Options)
+    ;   deferred_list(Deferred),
+        (   select_deferred(Deferred, Clauses, Body, Rest)
+        ->  deferred_put(Rest), call(Body)
+        ;   receive_loop(Mailbox, Clauses, Options, legacy)
+        )
     ).
 
-%!  receive_loop(+Mailbox, +Clauses, +Options, +Deferred) is semidet.
+% Distinct marker for the source form receive({Pattern -> true}), Loop.
+'$receive_then'(Head) :- '$receive_pattern'(Head).
+
+% A fresh output flows into the next call. Keep only the ground answer
+% of a committed read. Trealla then unwinds the temporary wait frames.
+% The second argument records the source spelling for reflection.
+% Each nested findall holds a choice barrier. At 255 live barriers the
+% pinned engine may have no collector left. Use the existing wait there.
+'$receive_binding'(Head, _) :-
+    (   acyclic_term(Head), statistics(choices, Depth), Depth < 255
+    ->  findall(Head, binding_read(Head), Answers),
+        ( Answers == [] -> '$receive_pattern'(Head) ; Answers = [Head] )
+    ;   '$receive_pattern'(Head)
+    ).
+
+% Only the protected slice can commit, and only for a ground, acyclic
+% message and a plain pattern. Its cut ends the repeat even on a miss.
+% A rejected or open delivery is still pending. The ordinary wait will
+% see it in FIFO order. Never collect a guard or a user continuation.
+binding_read(Head) :-
+    nb_current('$actor_deferred', ready(_,State)),
+    ( State == empty -> true
+    ; State = absent(Proof), proven_absent(Proof, Head)
+    ),
+    thread_self(Mailbox),
+    repeat,
+    check_committed_exit,
+    sig_atomic(direct_slice(Mailbox, Head, Decision)), !,
+    Decision == accepted.
+
+% Private worker with exactly one known fresh pattern variable. Keep
+% the exit check and the same atomic read/commit boundary as binding_read.
+payload_read(Head,X) :-
+    nb_current('$actor_deferred', ready(_,State)),
+    ( State == empty -> true
+    ; State = absent(Proof), proven_absent(Proof, Head)
+    ),
+    thread_self(Mailbox),
+    repeat,
+    check_committed_exit,
+    sig_atomic(payload_slice(Mailbox, Head, X, Decision)), !,
+    Decision == accepted.
+
+% A miss leaves the delivery pending for the full receiver. Success of
+% protected_read must end the retry loop even when matching failed.
+payload_slice(Mailbox, Head, X, Decision) :-
+    protected_read(Mailbox, Msg, [timeout(0.1)], Id, State),
+    (   ground(Msg), acyclic_term(Msg), '$unattributed_var'(X),
+        unify_with_occurs_check(Head, Msg)
+    ->  nb_setval('$actor_deferred', ready(Id,State)), Decision = accepted
+    ;   Decision = rejected
+    ).
+
+% Compiler-only entry for one unguarded blocking pattern.
+% direct_wait checks committed exits before every protected read. Use the
+% normal entry on first use, pending deliveries and older engines.
+'$receive_pattern'(Head) :-
+    % For a ground pattern the wait has no output bindings. Include the
+    % mailbox state and thread lookup in its scope or their trail entries
+    % survive the tail call. Keep all bindings for an open pattern.
+    (   acyclic_term(Head)
+    ->  ( ground(Head) -> \+ \+ pattern_wait(Head) ; pattern_wait(Head) )
+    ;   receive_qualified(actors:{Head -> true}, [])
+    ).
+
+pattern_wait(Head) :-
+    (   nb_current('$actor_deferred', ready(_,State)),
+        ( State == empty
+        ; State = absent(Proof), proven_absent(Proof, Head)
+        )
+    ->  thread_self(Mailbox),
+        direct_wait(Mailbox, actors:{Head -> true}, Head, true)
+    ;   receive_qualified(actors:{Head -> true}, [])
+    ).
+
+receive_ready(ready(_,empty), Mailbox, Clauses, Options) :- !,
+    (   Options == [], nonvar(Clauses), Clauses = _:Block, nonvar(Block), Block = {Arm},
+        nonvar(Arm), Arm = (Head -> Body), compound(Head), \+ functor(Head, if, 2),
+        acyclic_term(Head)
+    ->  direct_wait(Mailbox, Clauses, Head, Body)
+    ;   receive_loop(Mailbox, Clauses, Options, atomic)
+    ).
+% Popping a saved head is safe only for one unconstrained catch-all.
+receive_ready(ready(_,State), Mailbox, Clauses, Options) :-
+    State \== empty, nonvar(Clauses), Clauses = _:Block, nonvar(Block), Block = {Arm},
+    nonvar(Arm), Arm = (Head -> Body), var(Head), '$unattributed_var'(Head), !,
+    (   sig_atomic(pop_first(Head))
+    ->  call(Body)
+    ;   receive_loop(Mailbox, Clauses, Options, atomic)
+    ).
+receive_ready(Current, Mailbox, Clauses, Options) :-
+    (   saved_candidate(Current, Clauses, Body)
+    ->  call(Body)
+    ;   receive_loop(Mailbox, Clauses, Options, atomic)
+    ).
+
+% Fuse read and commit only for a plain unguarded blocking pattern.
+% Keep the private copy on failure or exception. Check for attributes
+% inside the successful slice. No guards or bodies run with signals held.
+direct_wait(Mailbox, Clauses, Head, Body) :-
+    repeat,
+    check_committed_exit,
+    sig_atomic(direct_slice(Mailbox, Head, Decision)), !,
+    (   Decision == accepted -> call(Body)
+    ;   Decision == rejected -> receive_loop_blocking(Mailbox, Clauses, [], atomic)
+    ;   Decision = fallback(Id,Msg),
+        handle_incoming(Mailbox, Clauses, [], atomic, Id, Msg)
+    ).
+
+direct_slice(Mailbox, Head, Decision) :-
+    protected_read(Mailbox, Msg, [timeout(0.1)], Id, State),
+    (   ground(Msg), acyclic_term(Msg),
+        term_variables(Head, Vars), plain_vars(Vars)
+    % The message has no variables to specialize. Use the same occurs
+    % check as subsumes_term/2 and retain its bindings in one pass.
+    ->  (   unify_with_occurs_check(Head, Msg)
+        ->  nb_setval('$actor_deferred', ready(Id,State)), Decision = accepted
+        ;   Decision = rejected
+        )
+    ;   Decision = fallback(Id,Msg)
+    ).
+
+%!  receive_loop(+Mailbox, +Clauses, +Options, +Mode) is semidet.
 %
 %   Dispatcher for the four wait regimes:
 %
@@ -1254,15 +1418,15 @@ receive_qualified(Clauses, Options) :-
 %       (receive_loop_timed_/5).
 %     - no timeout / `infinite` -- block forever (receive_loop_blocking/4).
 
-receive_loop(Mailbox, Clauses, Options, Deferred) :-
+receive_loop(Mailbox, Clauses, Options, Mode) :-
     must_be(list, Options),
     forall((member(Option, Options), nonvar(Option), Option = deadline(D)),
            validate_receive_deadline(D)),
     (   option(timeout(T), Options)
-    ->  receive_loop_timeout(T, Mailbox, Clauses, Options, Deferred)
+    ->  receive_loop_timeout(T, Mailbox, Clauses, Options, Mode)
     ;   option(deadline(Deadline), Options)
-    ->  receive_loop_timed_(Mailbox, Clauses, Options, Deferred, Deadline)
-    ;   receive_loop_blocking(Mailbox, Clauses, Options, Deferred)
+    ->  receive_loop_timed_(Mailbox, Clauses, Options, Mode, Deadline)
+    ;   receive_loop_blocking(Mailbox, Clauses, Options, Mode)
     ).
 
 validate_receive_deadline(Deadline) :-
@@ -1273,76 +1437,69 @@ validate_receive_deadline(Deadline) :-
     ;   throw(error(type_error(number, Deadline), receive/2))
     ).
 
-receive_loop_timeout(T, Mailbox, Clauses, Options, Deferred) :-
+receive_loop_timeout(T, Mailbox, Clauses, Options, Mode) :-
     number(T),
     T =:= 0,
     !,
-    receive_loop_poll(Mailbox, Clauses, Options, Deferred).
-receive_loop_timeout(T, Mailbox, Clauses, Options, Deferred) :-
+    receive_loop_poll(Mailbox, Clauses, Options, Mode).
+receive_loop_timeout(T, Mailbox, Clauses, Options, Mode) :-
     number(T),
     T > 0,
     !,
-    receive_loop_timed(Mailbox, Clauses, Options, Deferred, T).
+    receive_loop_timed(Mailbox, Clauses, Options, Mode, T).
 receive_loop_timeout(T, _, _, _, _) :-
     throw(error(domain_error(timeout, T), receive/2)).
 
-%!  receive_loop_poll(+Mailbox, +Clauses, +Options, +Deferred) is semidet.
+%!  receive_loop_poll(+Mailbox, +Clauses, +Options, +Mode) is semidet.
 %
 %   timeout(0): poll for one message and try to match it. If empty,
 %   run on_timeout immediately.
 
-receive_loop_poll(Mailbox, Clauses, Options, _Deferred0) :-
-    (   receive_message(Mailbox, Msg, [timeout(0)], Deferred)
+receive_loop_poll(Mailbox, Clauses, Options, Mode) :-
+    (   receive_message(Mode, Mailbox, Msg, [timeout(0)], Ref)
     ->
-        handle_incoming(Mailbox, Clauses, Options, Deferred, Msg)
+        handle_incoming(Mailbox, Clauses, Options, Mode, Ref, Msg)
     ;   option(on_timeout(Goal), Options, true),
         call(Goal)
     ).
 
-%!  receive_loop_blocking(+Mailbox, +Clauses, +Options, +Deferred) is semidet.
+%!  receive_loop_blocking(+Mailbox, +Clauses, +Options, +Mode) is semidet.
 %
 %   No timeout: wait until a message arrives; protected waits use bounded
 %   native slices so thread signals remain interruptible.
 
-receive_loop_blocking(Mailbox, Clauses, Options, _Deferred0) :-
-    receive_message(Mailbox, Msg, [], Deferred),
-    handle_incoming(Mailbox, Clauses, Options, Deferred, Msg).
+receive_loop_blocking(Mailbox, Clauses, Options, Mode) :-
+    receive_message(Mode, Mailbox, Msg, [], Ref),
+    handle_incoming(Mailbox, Clauses, Options, Mode, Ref, Msg).
 
-% A receive and its durable deferred copy form one signal-atomic operation.
-% Waits use at most 100ms slices so cancellation remains interruptible. Read the
-% current deferred store inside each successful slice: returning signal handlers
-% may update it between slices. Deferred is the pre-message snapshot returned to
-% guard/consumption processing, rather than a stale pre-wait argument.
-% Older private candidate engines retain their saved-message primitive; original
-% engines without either facility keep the compatibility receive path.
-receive_message(Mailbox, Msg, Options, Deferred) :-
-    (   predicate_property(sig_atomic(_), defined)
-    ->  receive_message_atomic(Mailbox, Msg, Options, Deferred)
-    ;   deferred_list(Deferred),
-        (   predicate_property('$thread_get_message_saved'(_,_,_,_,_), built_in)
-        ->  append(Deferred, [Msg], Pending),
-            '$thread_get_message_saved'(Mailbox, Msg, Options,
-                                        '$actor_deferred', '$bb'(Pending))
-        ;   thread_get_message(Mailbox, Msg, Options)
-        )
+% Engines without sig_atomic/1 retain their original compatibility path.
+receive_message(atomic, Mailbox, Msg, Options, Id) :-
+    receive_message_atomic(Mailbox, Msg, Options, Id).
+receive_message(legacy, Mailbox, Msg, Options, Deferred) :-
+    deferred_list(Deferred),
+    (   predicate_property('$thread_get_message_saved'(_,_,_,_,_), built_in)
+    ->  append(Deferred, [Msg], Pending),
+        '$thread_get_message_saved'(Mailbox, Msg, Options,
+                                    '$actor_deferred', '$bb'(Pending))
+    ;   thread_get_message(Mailbox, Msg, Options)
     ).
 
-receive_message_atomic(Mailbox, Msg, [timeout(0)], Deferred) :-
+receive_message_atomic(Mailbox, Msg, [timeout(0)], Id) :-
     !,
-    receive_message_slice(Mailbox, Msg, [timeout(0)], Deferred).
-receive_message_atomic(Mailbox, Msg, [deadline(Deadline)], Deferred) :-
+    receive_message_slice(Mailbox, Msg, [timeout(0)], Id).
+receive_message_atomic(Mailbox, Msg, [deadline(Deadline)], Id) :-
     !,
     repeat,
     get_time(Now),
     SliceDeadline is min(Deadline, Now + 0.1),
-    (   receive_message_slice(Mailbox, Msg, [deadline(SliceDeadline)], Deferred)
+    (   receive_message_slice(Mailbox, Msg, [deadline(SliceDeadline)], Id)
     ->  !
     ;   get_time(After),
         ( After >= Deadline -> !, fail ; fail )
     ).
-receive_message_atomic(Mailbox, Msg, [], Deferred) :-
+receive_message_atomic(Mailbox, Msg, [], Id) :-
     repeat,
-    receive_message_slice(Mailbox, Msg, [timeout(0.1)], Deferred),
+    receive_message_slice(Mailbox, Msg, [timeout(0.1)], Id),
     !.
 
 % The unwind token can be caught by a goal or by host cleanup. The recorded
@@ -1355,56 +1512,60 @@ check_committed_exit :-
     ; true
     ).
 
-receive_message_slice(Mailbox, Msg, Options, Deferred) :-
+% Trealla copies thread-local values on read and write. Keep the newest
+% delivery separate so consuming it does not copy an older saved prefix.
+% The protected read stores a private copy before any guard can run.
+receive_message_slice(Mailbox, Msg, Options, Id) :-
     check_committed_exit,
-    sig_atomic((thread_get_message(Mailbox, Msg, Options),
-                deferred_list(Deferred),
-                append(Deferred, [Msg], Pending),
-                deferred_put(Pending))).
+    sig_atomic(protected_read(Mailbox, Msg, Options, Id, _)).
 
-%!  receive_loop_timed(+Mailbox, +Clauses, +Options, +Deferred, +T) is semidet.
+protected_read(Mailbox, Msg, Options, Id, State) :-
+    mailbox_ready(Last, State),
+    thread_get_message(Mailbox, Msg, Options),
+    Id is Last + 1,
+    nb_setval('$actor_deferred', pending(Id,State,Msg)).
+
+%!  receive_loop_timed(+Mailbox, +Clauses, +Options, +Mode, +T) is semidet.
 %
 %   Positive timeout. Convert it once to an absolute deadline so draining a
 %   non-matching message cannot reset or extend the requested wait.  Trealla
 %   v3.13.10 implements the SWI-compatible deadline/1 option natively.
 
-receive_loop_timed(Mailbox, Clauses, Options, Deferred, T) :-
+receive_loop_timed(Mailbox, Clauses, Options, Mode, T) :-
     get_time(T0),
     Deadline is T0 + T,
-    receive_loop_timed_(Mailbox, Clauses, Options, Deferred, Deadline).
+    receive_loop_timed_(Mailbox, Clauses, Options, Mode, Deadline).
 
-receive_loop_timed_(Mailbox, Clauses, Options, _Deferred0, Deadline) :-
-    (   receive_message(Mailbox, Msg, [deadline(Deadline)], Deferred)
-    ->  copy_term(Msg, SavedMsg),
-        (   catch(select_body(Clauses, Msg, Body), Error,
-                  preserve_control_exception(Deferred, SavedMsg, Error))
-        ->  deferred_put(Deferred),
-            call(Body)
-        ;   remember_incoming(Deferred, SavedMsg, Pending),
-            receive_loop_timed_(Mailbox, Clauses, Options, Pending, Deadline)
+receive_loop_timed_(Mailbox, Clauses, Options, Mode, Deadline) :-
+    (   receive_message(Mode, Mailbox, Msg, [deadline(Deadline)], Ref)
+    ->  (   accept_incoming(Mode, Ref, Msg, Clauses, Body)
+        ->  call(Body)
+        ;   receive_loop_timed_(Mailbox, Clauses, Options, Mode, Deadline)
         )
-    ;   % Only the original deadline, not an individual slice, fires timeout.
-        option(on_timeout(Goal), Options, true),
+    ;   option(on_timeout(Goal), Options, true),
         call(Goal)
     ).
 
-%!  handle_incoming(+Mailbox, +Clauses, +Options, +Deferred, +Msg) is semidet.
-%
-%   Attempt to match Msg against Clauses.  On success, restore the
-%   deferred list and run the body.  On failure, append Msg to Deferred
-%   and loop.
+handle_incoming(Mailbox, Clauses, Options, Mode, Ref, Msg) :-
+    (   accept_incoming(Mode, Ref, Msg, Clauses, Body)
+    ->  call(Body)
+    ;   receive_loop(Mailbox, Clauses, Options, Mode)
+    ).
 
-handle_incoming(Mailbox, Clauses, Options, Deferred, Msg) :-
+accept_incoming(atomic, Id, Msg, Clauses, Body) :-
+    select_once(Clauses, Msg, Body),
+    consume_cell(Id).
+accept_incoming(legacy, Deferred, Msg, Clauses, Body) :-
     copy_term(Msg, SavedMsg),
     (   catch(select_body(Clauses, Msg, Body), Error,
               preserve_control_exception(Deferred, SavedMsg, Error))
-    ->  deferred_put(Deferred),
-        call(Body)
-    ;   remember_incoming(Deferred, SavedMsg, Pending),
-        receive_loop(Mailbox, Clauses, Options, Pending)
+    ->  deferred_put(Deferred)
+    ;   remember_incoming(Deferred, SavedMsg, _), fail
     ).
 
-% Keep a pristine copy before evaluating guards. Trealla's mutable per-thread
+select_once(Clauses, Msg, Body) :- select_body(Clauses, Msg, Body), !.
+
+% On legacy engines keep a pristine copy before evaluating guards. Trealla's mutable per-thread
 % store cannot safely hold the live message term during matching, so the copy
 % is committed to the deferred list on rejection or before rethrowing a
 % reserved control exception. This has the same observable mailbox semantics
@@ -1427,17 +1588,220 @@ select_deferred([Msg|Rest], Clauses, Body, Rest) :-
 select_deferred([Msg|Rest0], Clauses, Body, [Msg|Rest]) :-
     select_deferred(Rest0, Clauses, Body, Rest).
 
-%!  deferred_list(-L) is det.
-%!  deferred_put(+L) is det.
+% ready(Version, State) describes the saved prefix. A new read increments
+% Version and installs pending(Id, State, Msg). Removing a saved cell also
+% advances Version so even a nested removal invalidates snapshots. Appending
+% clears any absence proof. A successful native take leaves its prefix intact.
+% Rejected bursts build in reverse and switch to FIFO order on the first scan.
 %
-%   Read/write the native thread-local deferred message list.
+% Called under sig_atomic/1. Before another read (including a nested
+% receive), move a rejected or interrupted delivery to the end of the FIFO.
+mailbox_ready(Last, State) :-
+    (   nb_current('$actor_deferred', Current)
+    ->  (   Current = ready(Last, State) -> true
+        ;   Current = pending(Last, Prev, Msg)
+        ->  reverse_prefix(Prev, Rev),
+            nb_setval('$actor_prefix', [cell(Last,Msg)|Rev]),
+            State = reversed,
+            nb_setval('$actor_deferred', ready(Last,State))
+        ;   Last = 0, State = empty
+        )
+    ;   Last = 0, State = empty
+    ).
 
+reverse_prefix(empty, []) :- !.
+reverse_prefix(reversed, Cells) :- !, nb_getval('$actor_prefix', Cells).
+reverse_prefix(_, Rev) :- nb_getval('$actor_prefix', Cells), reverse(Cells, Rev).
+
+prefix(empty, []) :- !.
+prefix(reversed, Cells) :- !, nb_getval('$actor_prefix', Rev), reverse(Rev, Cells).
+prefix(_, Cells) :- nb_getval('$actor_prefix', Cells).
+
+pop_first(Msg) :-
+    mailbox_ready(Last, State),
+    prefix(State, [cell(_,Msg)|Rest]),
+    store_prefix(Last, Rest).
+
+saved_snapshot(Last, Cells) :-
+    sig_atomic(snapshot(Last, Cells)).
+
+snapshot(Last, Cells) :-
+    mailbox_ready(Last, State), prefix(State, Cells),
+    (   State == reversed
+    ->  nb_setval('$actor_prefix', Cells), nb_setval('$actor_deferred', ready(Last, scan))
+    ;   true
+    ).
+
+% A nested guard can remove this delivery or move it into the prefix.
+% Commit by identity against the current mailbox, never an old snapshot.
+consume_cell(Id) :-
+    sig_atomic(remove_cell(Id)).
+
+remove_cell(Id) :-
+    nb_getval('$actor_deferred', Current),
+    (   Current = pending(Id, State, _)
+    ->  nb_setval('$actor_deferred', ready(Id, State))
+    ;   mailbox_ready(Last, State),
+        prefix(State, Cells),
+        select(cell(Id,_), Cells, Rest),
+        store_prefix(Last, Rest)
+    ).
+
+store_prefix(Last, Cells) :-
+    Next is Last + 1,
+    (   Cells == []
+    ->  nb_delete('$actor_prefix'),
+        nb_setval('$actor_deferred', ready(Next, empty))
+    ;   nb_setval('$actor_prefix', Cells),
+        nb_setval('$actor_deferred', ready(Next, scan))
+    ).
+
+saved_candidate(ready(_,absent(Proof)), Clauses, _) :-
+    single_pattern(Clauses, Pattern), proven_absent(Proof, Pattern), !, fail.
+saved_candidate(Previous, Clauses, Body) :-
+    saved_snapshot(Last, Cells),
+    (   Cells = [_,_|_], signature(Clauses, Key), exclusion(Previous, Cells, Key, Proof)
+    ->  sig_atomic(publish_absence(Last, Proof)), fail
+    ;   scan_cells(Cells, Last, Clauses, Body)
+    ).
+
+% The proof already contains a bounded functor and (for exact) key.
+% Compare against those values without constructing another signature.
+% Never unify a pattern argument with a cached value. An any proof means
+% no saved message has this functor and arity, regardless of its key.
+proven_absent(shape(F,N,any), Pattern) :-
+    compound(Pattern), functor(Pattern,F,N).
+proven_absent(shape(F,N,exact(Key)), Pattern) :-
+    compound(Pattern), functor(Pattern,F,N), arg(1,Pattern,V), V == Key.
+proven_absent(gap(F,N,Lo,Hi), Pattern) :-
+    compound(Pattern), functor(Pattern,F,N), arg(1,Pattern,V),
+    integer(V), V >= Lo, V =< Hi.
+
+% First misses and repeated identical keys keep the cheap exact proof.
+% Reaching here with a previous integer proof implies a different key.
+exclusion(ready(_,absent(shape(F,N,exact(Old)))), Cells,
+          shape(F,N,exact(V)), gap(F,N,Lo,Hi)) :-
+    integer(Old), integer(V), !,
+    integer_gap(Cells,F,N,V,-9223372036854775808,9223372036854775807,Lo,Hi).
+exclusion(_, Cells, Key, Key) :- excluded(Cells, Key).
+
+integer_gap([],_,_,_,Lo,Hi,Lo,Hi).
+integer_gap([cell(_,Msg)|Cells],F,N,V,L,H,Lo,Hi) :-
+    compound(Msg),
+    (   functor(Msg,F,N)
+    ->  arg(1,Msg,X),
+        (   atom(X) -> NextL = L, NextH = H
+        ;   integer(X), X =\= V,
+            (   X < V, X >= L -> NextL is X+1, NextH = H
+            ;   X > V, X =< H -> NextL = L, NextH is X-1
+            ;   NextL = L, NextH = H
+            )
+        )
+    ;   NextL = L, NextH = H
+    ),
+    integer_gap(Cells,F,N,V,NextL,NextH,Lo,Hi).
+
+publish_absence(Last, Key) :-
+    (   nb_getval('$actor_deferred', ready(Last,_))
+    ->  nb_setval('$actor_deferred', ready(Last, absent(Key)))
+    ;   true
+    ).
+
+scan_cells([cell(Id, Msg)|Rest], Last, Clauses, Body) :-
+    (   select_once(Clauses, Msg, Body),
+        sig_atomic(remove_head(Last, Id, Rest))
+    ->  true
+    ;   Rest = [_|_],
+        (   nonvar(Clauses), Clauses = _:Block, nonvar(Block), Block = {Rule},
+            nonvar(Rule), Rule = (Head -> Goal),
+            nonvar(Head), Head = if(Pattern,Guard),
+            term_variables(Pattern, Vars), plain_vars(Vars)
+        ->  scan_guard(Rest, Last, Pattern, Guard), Body = Goal
+        ;   scan_more(Rest, Last, Clauses, Body)
+        )
+    ).
+
+plain_vars([]).
+plain_vars([X|Xs]) :- '$unattributed_var'(X), plain_vars(Xs).
+
+% Ground messages have no variables for a pattern to specialize.
+% Use the same occurs check. Never cache or suppress a guard.
+scan_guard([cell(Id, Msg)|Rest], Last, Pattern, Guard) :-
+    (   still_present(Last, Id),
+        ( ground(Msg), acyclic_term(Msg) -> unify_with_occurs_check(Pattern, Msg)
+        ; match_message(Pattern, Msg)
+        ),
+        catch(once(Guard), Error, guard_exception(Error)),
+        consume_cell(Id)
+    ->  true
+    ;   scan_guard(Rest, Last, Pattern, Guard)
+    ).
+
+remove_head(Last, Id, Rest) :-
+    ( nb_getval('$actor_deferred', ready(Last,_)) -> store_prefix(Last, Rest)
+    ; remove_cell(Id)
+    ).
+
+scan_more([cell(Id, Msg)|Rest], Last, Clauses, Body) :-
+    (   still_present(Last, Id),
+        select_once(Clauses, Msg, Body),
+        consume_cell(Id)
+    ->  true
+    ;   scan_more(Rest, Last, Clauses, Body)
+    ).
+
+still_present(Last, Id) :-
+    (   nb_getval('$actor_deferred', ready(Last,_))
+    ->  true
+    ;   saved_snapshot(_, Now), memberchk(cell(Id,_), Now)
+    ).
+
+% Only a single literal compound head can prove a complete miss.
+% A possible match, including one rejected by a guard, gets normal selection.
+single_pattern(Clauses, Pattern) :-
+    nonvar(Clauses), Clauses = _:Block, nonvar(Block), Block = {Arm},
+    nonvar(Arm), Arm = (Head -> _), compound(Head),
+    ( Head = if(Pattern,_) -> compound(Pattern) ; Pattern = Head ).
+
+signature(Clauses, shape(F,N,Key)) :-
+    single_pattern(Clauses, Pattern),
+    functor(Pattern,F,N), atom(F), atom_length(F,L), L =< 256,
+    arg(1,Pattern,X),
+    ( atom(X), atom_length(X,K), K =< 256 -> Key = exact(X)
+    ; integer(X), X >= -9223372036854775808, X =< 9223372036854775807 -> Key = exact(X)
+    ; Key = any
+    ).
+
+excluded([], _).
+excluded([cell(_,Msg)|Cells], Key) :-
+    compound(Msg), Key = shape(F,N,First),
+    ( functor(Msg,F,N)
+    -> First = exact(Value), arg(1,Msg,X), (atom(X) ; integer(X)), X \== Value
+    ;  true
+    ),
+    excluded(Cells, Key).
+
+% Preserve the list view for diagnostics and internal pruning helpers.
 deferred_list(L) :-
-    ( nb_current('$actor_deferred', L) -> true ; L = [] ).
+    (   predicate_property(sig_atomic(_), defined)
+    ->  saved_snapshot(_, Cells), cell_messages(Cells,L)
+    ;   nb_current('$actor_deferred', L) -> true
+    ;   L = []
+    ).
+
+cell_messages([], []).
+cell_messages([cell(_,M)|Cells], [M|Ms]) :- cell_messages(Cells, Ms).
 
 deferred_put(L) :-
-    nb_setval('$actor_deferred', L).
+    (   predicate_property(sig_atomic(_), defined)
+    ->  sig_atomic((mailbox_ready(Last,_), number_cells(L,Last,Next,Cells),
+                    store_prefix(Next,Cells)))
+    ;   nb_setval('$actor_deferred', L)
+    ).
 
+number_cells([], N, N, []).
+number_cells([M|Ms], N, Last, [cell(Id,M)|Cells]) :-
+    Id is N + 1, number_cells(Ms, Id, Last, Cells).
 
 %!  select_body(+Clauses, +Message, -Body) is semidet.
 %
