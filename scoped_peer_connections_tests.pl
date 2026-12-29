@@ -20,7 +20,9 @@ checks(URL,NA,NB,Observer) :-
     NodeA=remote_node(_,ReaderA,WriterA),NodeB=remote_node(_,ReaderB,WriterB),
     WriterA\==WriterB,
     remote_spawn(NodeA,receive({stop->true}),PA,[]),
-    remote_spawn(NodeB,(receive({probe(Who)->send(Who,alive_b)}),receive({stop->true})),PB,[]),
+    remote_spawn(NodeB,(receive({probe(Who)->send(Who,alive_b)}),
+                       receive({again(To)->send(To,still_alive_b)}),
+                       receive({stop->true})),PB,[]),
     % Protocol-level control monitors are connection-owned on Trealla.
     % A separate retained observer uses the public language monitor/2 API,
     % which can observe these actors without owning their control connection.
@@ -54,6 +56,13 @@ checks(URL,NA,NB,Observer) :-
     receive({alive_b -> true},[timeout(3),on_timeout(throw(peer_b_was_affected))]),
     catch(actors:with_actor_namespace(NA,distribution:transparent_node(URL,_)),E,true),
     nonvar(E),E=error(permission_error(register,closed_namespace,NA),_),
+    % A qualified send must recheck the caller's scope on every lookup,
+    % even if another namespace already has a live route for this URL.
+    atom_codes(Slash,Codes),
+    catch(actors:with_actor_namespace(NA,actors:send(IdB@Codes,again(Self))),Closed,true),
+    nonvar(Closed),Closed=error(permission_error(register,closed_namespace,NA),_),
+    actors:with_actor_namespace(NB,actors:send(IdB@Codes,again(Self))),
+    receive({still_alive_b -> true},[timeout(3),on_timeout(throw(alias_send_failed))]),
     retire_registry_namespace(NA),
     actors:actor_thread(ReaderB,_),actors:actor_thread(WriterB,_),
     retire_registry_namespace(NB),

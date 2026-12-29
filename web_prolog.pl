@@ -814,7 +814,13 @@ relay_message(WS, down(RuntimePid, _DefaultRef, Reason)) :- !,
         % Explicit/private monitors supplement the ordinary lifecycle event.
         % A coincident reference must not produce a duplicate notification.
         unique_monitor_refs([WirePid|Refs], NotifyRefs),
-        send_down_events(WS, WirePid, NotifyRefs, Reason),
+        self(Owner),
+        ( delivery_order:take_return(Owner,RuntimePid,Key,Position) ->
+            NotifyRefs=[First|Rest],
+            return_down(Key,Position,WirePid,First,Reason,Text),
+            ws_send(WS,text(Text)),
+            send_down_events(WS,WirePid,Rest,Reason)
+        ; send_down_events(WS, WirePid, NotifyRefs, Reason) ),
         ( relay_take_halt(RuntimePid, HaltWirePid) ->
             send_event(WS, halted(HaltWirePid, true))
         ; true
@@ -1077,6 +1083,19 @@ unique_monitor_refs([Ref|Refs], [Ref|Unique]) :-
     exclude(identical_monitor_ref(Ref), Refs, Rest),
     unique_monitor_refs(Rest, Unique).
 identical_monitor_ref(Left, Right) :- Left == Right.
+
+% The owner's first notification normally has numeric identifiers.
+% Preserve term rendering and JSON escaping even for compound reasons.
+return_down(Key,Id,Pid,Ref,Reason,Text) :-
+    integer(Key), integer(Id), integer(Pid), integer(Ref), !,
+    term_wire_atom(Reason,Atom), atom_chars(Atom,Chars),
+    json_atom(string(Chars),Quoted),
+    format(atom(Text),'{"return_stream":~d,"return_id":~d,"type":"down","pid":~d,"ref":~d,"reason":~a}',
+           [Key,Id,Pid,Ref,Quoted]).
+return_down(Key,Id,Pid,Ref,Reason,Text) :-
+    event_json(down(Pid,Ref,Reason),pairs(Fields)),
+    json_atom(pairs([string("return_stream")-number(Key),
+                     string("return_id")-number(Id)|Fields]),Text).
 
 send_down_events(_, _, [], _).
 send_down_events(WS, Pid, [Ref|Refs], Reason) :-

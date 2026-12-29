@@ -44,6 +44,7 @@ no Logtalk or foreign code.
 :- op(200, xfx, @).
 
 :- use_module(native_thread_control, []).
+:- use_module(delivery_order, []).
 :- use_module(crypto_portable, [secure_random_bytes/2, bytes_hex/2]).
 :- use_module('./actors.pl').
 :- use_module(isolation).
@@ -111,7 +112,9 @@ remote_node_open(URL0, remote_node(URL, Reader, Writer), Options) :-
     ( memberchk(Selected,['web-prolog-sync-spawn-v1','web-prolog-sync-v1']) -> Sync = true ; Sync = false ),
     ( Selected == 'web-prolog-sync-spawn-v1' -> Correlated = true ; Correlated = false ),
     spawn(remote_writer_start(WS, URL, Owner, capabilities(Sync,Correlated)), Writer, [link(false)]),
-    spawn(remote_reader_loop(WS, URL, Writer), Reader, [link(false)]).
+    delivery_order:open_writer(Writer),
+    catch(spawn(remote_reader_loop(WS, URL, Writer), Reader, [link(false)]),
+          E,(delivery_order:close_writer(Writer),throw(E))).
 
 node_url_atom(Input, URL) :- source_policy:canonical_node_uri(Input, URL).
 
@@ -526,7 +529,7 @@ remote_writer_start(WS, URL, Owner, capabilities(Sync,Correlated)) :-
 
 send_transport_hello(WS) :-
     ( web_prolog:current_node_url(Origin) ->
-        Extra = [delivery_barrier-string_atom(Origin)]
+        Extra = [delivery_barrier-string_atom(Origin),return_positions-boolean(true)]
     ; Extra = [] ),
     web_prolog:object([command-string_atom(transport_hello),
                        version-number(1),browser_pids-boolean(true),
@@ -537,15 +540,43 @@ send_transport_hello(WS) :-
 % before closing, as the writer loop would have. The selective wait above
 % leaves it in the mailbox.
 flush_remote_json(WS) :-
-    receive({ '$remote_json'(JSON) -> catch(web_prolog_send(WS, JSON), _, true), Flushed = true },
+    receive({ '$remote_json'(JSON) ->
+                  catch(web_prolog_send(WS, JSON), _, true), Flushed = true ;
+              '$return_json'(Id,JSON) ->
+                  catch(distribution:writer_message('$return_json'(Id,JSON),WS,_,true), _, true),
+                  Flushed = true },
             [timeout(0), on_timeout(Flushed = false)]),
     ( Flushed == true -> flush_remote_json(WS) ; true ).
+
+% Only the fixed envelope and integer fields bypass the general encoder.
+% Keep the JSON library's string escaping for the entire message.
+return_frame(Id,Pid,Message,Text) :-
+    integer(Id), integer(Pid), !,
+    atom_chars(Message,Chars),
+    web_prolog:json_atom(string(Chars),Quoted),
+    format(atom(Text),'{"return_id":~d,"command":"send","pid":~d,"message":~a}',[Id,Pid,Quoted]).
+return_frame(Id,Name,Message,Text) :-
+    web_prolog:object([return_id-number(Id),command-string_atom(send),
+                       pid-json_pid(Name),message-string_atom(Message)],JSON),
+    web_prolog:json_atom(JSON,Text).
+
+queue_public_send(URL,Writer,Target,Message) :-
+    ( delivery_order:enqueue(URL,Writer,send(Target,Message)) -> true
+    ; plain_message(Target,Message,JSON), Writer ! '$remote_json'(JSON) ).
+
+plain_message(Target,Message,JSON) :-
+    web_prolog:object([command-string_atom(send),pid-json_pid(Target),
+                       message-string_atom(Message)],JSON).
 
 remote_writer_loop(WS, URL) :-
     receive({ Message -> true }, []),
     writer_message(Message, WS, URL, Continue),
     ( Continue == true -> remote_writer_loop(WS, URL) ; true ).
 
+writer_message('$return_json'(Id,send(Target,Message)), WS, _, true) :- !,
+    ( actors:self(Writer), delivery_order:ordered_writer(Writer) ->
+        return_frame(Id,Target,Message,Text), ws_send(WS,text(Text))
+    ; plain_message(Target,Message,JSON), web_prolog_send(WS,JSON) ).
 writer_message('$remote_json'(JSON), WS, _, true) :- !,
     web_prolog_send(WS, JSON).
 writer_message('$remote_set_target'(Pid,Target),_,_,true) :- !,
@@ -961,6 +992,9 @@ dispatch_remote_type(error, JSON, _, Writer) :-
     remote_error_term(JSON, Error),
     wire_spawn_reply(JSON,error(Error),Writer).
 dispatch_remote_type(transport_welcome, JSON, _, Writer) :- !,
+    ( web_prolog:json_integer_field(JSON,return_stream,Key) ->
+        delivery_order:ready_writer(Writer,Key)
+    ; delivery_order:ready_writer(Writer,legacy) ),
     web_prolog:json_boolean_default(JSON, answer_terms, false, Exact),
     nb_setval('$distribution_answer_terms', Exact),
     Writer ! '$wire_capabilities'(Exact).
@@ -1242,12 +1276,10 @@ actors:hook_send(Name@Node0, Message) :-
     ( Node0 == localhost ->
         actors:send_service(Name, Message)
     ; node_url_atom(Node0, URL),
-      transparent_node(URL, remote_node(_, _, Writer)),
+      transparent_node_canonical(URL, remote_node(_, _, Writer)),
       portable_term_for_writer(Writer, Message, PortableMessage),
       term_wire_atom(PortableMessage, MessageText),
-      web_prolog:object([command-string_atom(send),pid-json_pid(Name),
-                         message-string_atom(MessageText)], JSON),
-      Writer ! '$remote_json'(JSON)
+      queue_public_send(URL,Writer,Name,MessageText)
     ).
 
 % A qualified pid can arrive as ordinary data without having been created by
@@ -1260,12 +1292,10 @@ actors:hook_send(WirePid@Node0, Message) :-
     node_url_atom(Node0, URL),
     ( ( URL == localhost ; web_prolog:current_node_url(URL) ) ->
         actors:send(WirePid, Message)
-    ; transparent_node(URL, remote_node(_, _, Writer)),
+    ; transparent_node_canonical(URL, remote_node(_, _, Writer)),
       portable_term_for_writer(Writer, Message, PortableMessage),
       term_wire_atom(PortableMessage, MessageText),
-      web_prolog:object([command-string_atom(send), pid-number(WirePid),
-                         message-string_atom(MessageText)], JSON),
-      Writer ! '$remote_json'(JSON)
+      queue_public_send(URL,Writer,WirePid,MessageText)
     ).
 
 actors:hook_send(RemotePid, Message) :-
@@ -1312,6 +1342,7 @@ actors:hook_demonitor(Ref) :-
       demonitor(PrivateRef,[flush])).
 
 actors:hook_stop(Target) :-
+    ( delivery_order:destination(Target,_) -> delivery_order:close_writer(Target) ; true ),
     forget_io_endpoints_for_target(Target),
     forget_target_endpoints(Target),
     distribution_manager(Manager),
@@ -1323,6 +1354,12 @@ take_node_option([Option|Options0], URL, [Option|Options]) :-
 
 transparent_node(Input, Node) :-
     node_url_atom(Input,URL),
+    transparent_node_canonical(URL,Node).
+
+% The qualified-send hooks already canonicalized the destination. Reuse
+% that identity, but resolve the live connection in the current namespace
+% through the manager on every send.
+transparent_node_canonical(URL, Node) :-
     distribution_manager(Manager),
     self(Caller), scoped_node_key(URL,Key),
     ensure_node_scope_open(Key),
@@ -1425,6 +1462,8 @@ distribution_manager_loop(Nodes, Routes) :-
 % A public language send to the host alias is not an internal control call.
 % Authenticate local manager messages with a process-private 128-bit key.
 :- dynamic manager_control_key/1.
+% Published once for the lifetime of the process. Serialize creation only.
+manager_key(Key) :- manager_control_key(Key), !.
 manager_key(Key) :-
     with_mutex('$distribution_manager_key',
       (manager_control_key(Known) -> Key=Known
