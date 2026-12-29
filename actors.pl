@@ -139,7 +139,7 @@ Reply = hello.
   - `thread_signal/2` and `thread_send_message/2` on a dead detached
     thread raise a catchable domain_error; exit/2 and send/2 use a
     bare `catch/3` and treat the error as a silent drop.
-  - Public PIDs and monitor references are collision-checked random
+  - Public PIDs and monitor references are non-repeating
     ten-digit integers, matching the SWI distribution layer's wire form.
 
 @author Torbjörn Lager
@@ -183,8 +183,6 @@ Reply = hello.
 :- dynamic actor_alive/1.
 :- dynamic pid_thread/2.
 :- dynamic thread_pid/2.
-:- dynamic issued_pid/1.
-:- dynamic issued_ref/1.
 :- dynamic actor_namespace/2.
 :- dynamic actor_public_namespace/2.
 :- dynamic delayed_send/3.
@@ -262,7 +260,7 @@ publish_spawn_name(Pid, Options) :-
     -> registration_namespace(CurrentNamespace),
        with_mutex('$actor_registry',
            ( ensure_registry_namespace_open(CurrentNamespace),
-             actor_alive(Pid),
+             clause(actor_alive(Pid),true),
              ( registered(_,Pid) -> throw(error(permission_error(register,process,Pid),context(actors:register/2,'ordinary registration conflict'))) ; true ),
              ( retract(reserved_spawn_name(Name,Token))
              -> (retract(spawn_name_owner(Token,Namespace)) -> true ; Namespace=none),
@@ -316,6 +314,9 @@ validate_spawn_option_list([Option|Options],Scope) :-
         (Scope==runtime ->
             (Value==caller -> true
             ; throw(error(domain_error(entry_context,Value),spawn/3)))
+        ; throw(error(permission_error(option,internal_spawn_option,Option),spawn/3)))
+    ; Option == '$private_slot' ->
+        (Scope==runtime -> true
         ; throw(error(permission_error(option,internal_spawn_option,Option),spawn/3)))
     ; Option='$worker_scope'(Key) ->
         (Scope==runtime -> must_be(atom,Key)
@@ -609,8 +610,10 @@ deliver_downs([Other-Ref|Watchers], Pid, Reason) :-
 live_actor_count(Count) :-
     with_mutex('$actor_registry', live_actor_count_unlocked(Count)).
 
+% Read a copy of each registry fact under the usual lock. Calling the
+% predicate directly can pin a retracted clause until the reader exits.
 live_actor_count_unlocked(Count) :-
-    findall(Pid, actor_alive(Pid), Pids),
+    findall(Pid, clause(actor_alive(Pid),true), Pids),
     length(Pids, Count).
 
 %!  actors(-Pids) is det.
@@ -627,10 +630,10 @@ actors(Pids) :-
     !.
 
 actors_unlocked(none, Pids) :-
-    findall(Pid, actor_alive(Pid), Pids).
+    findall(Pid, clause(actor_alive(Pid),true), Pids).
 actors_unlocked(Namespace, Pids) :-
     findall(Pid,
-            ( actor_alive(Pid),
+            ( clause(actor_alive(Pid),true),
               actor_public_namespace(Pid, Namespace)
             ),
             Pids).
@@ -646,7 +649,7 @@ actors_unlocked(Namespace, Pids) :-
 %   recognised as a duplicate rather than as a first exit.
 
 down_reason_unlocked(Pid, Reason) :-
-    ( pid_thread(Pid, Thread),
+    ( clause(pid_thread(Pid, Thread),true),
       catch(thread_property(Thread, status(Status)), _, fail)
     -> true
     ; Status = noproc
@@ -684,7 +687,7 @@ self_for_thread(Thread, Self) :-
 %   Resolve a public logical actor PID to Trealla's private thread handle.
 
 actor_thread(Pid, Thread) :-
-    with_mutex('$actor_registry', pid_thread(Pid, Thread)),
+    with_mutex('$actor_registry', clause(pid_thread(Pid, Thread),true)),
     !.
 
 
@@ -722,7 +725,7 @@ monitor(Target0, Ref) :-
     ( with_mutex('$actor_registry', install_local_monitor(Self, Pid, Ref))
     -> true
     ; hook_monitor(Self, Pid, Ref)
-    -> with_mutex('$actor_registry', assertz(monitor(Self, Pid, Ref)))
+    -> true
     ; Self ! down(Pid, Ref, no_process)
     ),
     !.
@@ -750,7 +753,7 @@ monitor_address(Target0,Target) :-
     ( hook_local_registration_pid(Target1,Local) -> Target = Local ; Target = Target1 ).
 
 install_local_monitor(Self, Pid, Ref) :-
-    actor_alive(Pid),
+    clause(actor_alive(Pid),true),
     assertz(monitor(Self, Pid, Ref)).
 
 
@@ -864,7 +867,7 @@ local_registration_pid(Target, Local) :-
 
 ensure_registerable_local_pid(Target) :-
     ( local_registration_pid(Target,Local)
-    -> ( \+ exit_reason(Local,_), \+ actor_finishing(Local), pid_thread(Local,Thread),
+    -> ( \+ exit_reason(Local,_), \+ actor_finishing(Local), clause(pid_thread(Local,Thread),true),
          catch(thread_property(Thread,status(running)),_,fail)
        -> true
        ; throw(error(existence_error(process,Target),
@@ -884,9 +887,16 @@ remove_registrations([registration(Namespace,Name,Target)|Rest]) :-
 % Remove only exact, known remote PID identities. Do not touch local/service
 % names or infer that every alias for the same node belongs to one connection.
 remove_remote_aliases(Pids) :-
+    remove_remote_aliases(Pids, none).
+
+% A closing writer can also test exact membership in its private history.
+% Keep the snapshot and removal together under the same registry lock.
+remove_remote_aliases(Pids, Extra) :-
     with_mutex('$actor_registry',
         ( findall(registration(Namespace,Name,Target),
-              (registered(Namespace,Name,Target),member(Pid,Pids),Target==Pid),Aliases),
+              ( registered(Namespace,Name,Target),
+                ( member(Pid,Pids), Target==Pid -> true
+                ; Extra \== none, call(Extra,Target) ) ),Aliases),
           remove_registrations(Aliases) )).
 
 %!  unregister(+Name) is det.
@@ -993,7 +1003,7 @@ exit_signal(Pid, Reason) :-
     ( Committed == true -> throw(actor_exit) ; true ).
 
 commit_exit_signal(Pid, Thread, Reason, Committed) :-
-    ( pid_thread(Pid, Current), Current == Thread
+    ( clause(pid_thread(Pid, Current),true), Current == Thread
     -> commit_exit(Pid, Reason, Committed)
     ; Committed = false
     ).
@@ -1876,40 +1886,51 @@ flush :-
 
 %!  make_ref(-Ref) is det.
 %
-%   Generate a process-lifetime unique ten-digit reference.  Public Trealla
-%   nodes use the same representation for references and PIDs as the SWI
-%   distribution layer.  The two allocation sets are checked together so a
-%   reference cannot be confused with a PID minted by this process.
+%   Preserve sequential references in the first billion positions.
+%   If either range fills first, the other supplies its remaining numbers.
+%   Never reset either cursor or reuse a retired actor's address.
 
 make_ref(Ref) :-
-    flag('$actor_ref', Offset, Offset + 1),
-    Candidate is 1000000000 + Offset,
-    ( Candidate =< 9999999999 -> true
-    ; throw(error(resource_error(actor_references), actors:make_ref/1))
-    ),
-    with_mutex('$actor_registry', reserve_ref(Candidate, Reserved)),
-    ( Reserved == true -> Ref = Candidate ; make_ref(Ref) ).
-
-reserve_ref(Candidate, Reserved) :-
-    ( issued_pid(Candidate) -> Reserved = false
-    ; assertz(issued_ref(Candidate)), Reserved = true
+    flag('$actor_ref', Index, Index + 1),
+    ( Index < 1000000000 -> Ref is 1000000000 + Index
+    ; with_mutex('$actor_registry', allocate_number(Ref, actors:make_ref/1))
     ).
-
-%!  make_pid(-Pid) is det.
-%
-%   Mint a process-unique ten-digit logical actor identifier. Allocation and
-%   registry insertion share '$actor_registry', so concurrent self/spawn
-%   calls cannot claim the same candidate.
 
 make_pid(Pid) :-
     with_mutex('$actor_registry', make_pid_unlocked(Pid)).
 
 make_pid_unlocked(Pid) :-
-    random_between(1000000000, 9999999999, Candidate),
-    ( issued_pid(Candidate) -> make_pid_unlocked(Pid)
-    ; issued_ref(Candidate) -> make_pid_unlocked(Pid)
-    ; assertz(issued_pid(Candidate)),
-      Pid = Candidate
+    allocate_number(Pid, actors:make_pid/1).
+
+% Called with the registry mutex held. Each of the 8000 four-digit
+% prefixes owns a disjoint set of a million numbers. A step ending in
+% 1, 3, 7 or 9 is coprime to a million, so the suffix visits each
+% value once. Never wrap the count or recycle an expired actor address.
+% These identifiers are opaque addresses, not authorization tokens.
+allocate_number(Id, Context) :-
+    random_between(2000, 9999, Prefix),
+    take_number(Prefix, 8000, Id, Context).
+
+take_number(_, 0, Id, Context) :- !,
+    flag('$actor_ref', Index, Index + 1),
+    ( Index < 1000000000 -> Id is 1000000000 + Index
+    ; throw(error(resource_error(actor_references), Context))
+    ).
+take_number(Prefix, Left, Id, Context) :-
+    % Reserve negative keys on the actors module's private blackboard.
+    Key is -Prefix,
+    ( bb_get(actors:Key, numbers(Used,Next,Step)) -> true
+    ; Used = 0, random_between(0,999999,Next),
+      random_between(0,99999,Tens), random_between(0,3,K),
+      Step is 10*Tens + 1 + 2*K + 2*(K // 2)
+    ),
+    ( Used < 1000000 ->
+        Count is Used+1, After is (Next+Step) mod 1000000,
+        bb_put(actors:Key, numbers(Count,After,Step)),
+        Id is Prefix*1000000+Next
+    ; Following is 2000 + ((Prefix-1999) mod 8000),
+      Remaining is Left-1,
+      take_number(Following, Remaining, Id, Context)
     ).
 
 

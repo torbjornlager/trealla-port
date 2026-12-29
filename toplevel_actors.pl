@@ -248,7 +248,16 @@ session_running(Pid, Target, Continue, TimeLimit, IdleLimit) :-
 %   and dispatches to run_call/6 which drives the paged enumeration.
 %   In session mode loops back to s1 after the call completes.
 
+% Backtrack between completed calls only. All answers and continuation
+% commands for one call stay inside run_session_call/4.
 state_1(Pid, Target0, Continue, TimeLimit, IdleLimit) :-
+    repeat,
+    (   run_session_call(Pid, Target0, TimeLimit, IdleLimit)
+    ->  Continue == false
+    ;   !, fail
+    ), !.
+
+run_session_call(Pid, Target0, TimeLimit, IdleLimit) :-
     receive_with_idle_limit({
         '$call'(Goal, Options) ->
             drain_stale_commands,
@@ -267,11 +276,7 @@ state_1(Pid, Target0, Continue, TimeLimit, IdleLimit) :-
             once_execution_goal(Once, ExecutionGoal, RunGoal),
             run_call(Pid, RunGoal, Template, Offset, Limit0, Target1,
                      TimeLimit, IdleLimit)
-        }, IdleLimit),
-    (   Continue == false
-    ->  true
-    ;   state_1(Pid, Target0, Continue, TimeLimit, IdleLimit)
-    ).
+        }, IdleLimit).
 
 once_execution_goal(true, Goal, once(Goal)) :- !.
 once_execution_goal(false, Goal, Goal) :- !.

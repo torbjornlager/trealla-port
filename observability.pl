@@ -224,24 +224,26 @@ append_event(Type, Status, Principal, Transport, Operation, Duration, Detail) :-
 
 append_event_locked(Type, Status, Principal, Transport, Operation,
                     Duration, Detail) :-
-    retract(observability_sequence(Seq0)), Seq is Seq0+1,
-    assertz(observability_sequence(Seq)), get_time(Timestamp),
+    get_time(Timestamp),
     Event = event(Seq,Timestamp,Type,Status,Principal,Transport,Operation,
                   Duration,Detail),
-    assertz(observability_event(Seq, Event)),
-    enforce_event_capacity_locked,
+    ( predicate_property(sig_atomic(_), defined)
+    -> sig_atomic(record_event_locked(Seq, Event))
+    ;  record_event_locked(Seq, Event)
+    ),
     catch(append_audit_event_locked(Event), _,
           increment_counter_locked(audit_write_errors_total)).
 
-enforce_event_capacity_locked :-
+% Sequence and history are reset together. Evict by key instead of touching
+% every older event from every long-lived writer. Keep audit I/O interruptible.
+record_event_locked(Seq, Event) :-
+    retract(observability_sequence(Seq0)), Seq is Seq0+1,
+    assertz(observability_sequence(Seq)),
+    assertz(observability_event(Seq, Event)),
     observability_config(Capacity,_,_,_,_),
-    findall(Seq, observability_event(Seq,_), Seqs), length(Seqs, Count),
-    Excess is Count-Capacity,
-    drop_old_events(Excess).
-
-drop_old_events(N) :- N =< 0, !.
-drop_old_events(N) :-
-    retract(observability_event(_,_)), N1 is N-1, drop_old_events(N1).
+    ( Seq > Capacity ->
+        Old is Seq - Capacity, retractall(observability_event(Old,_))
+    ; true ).
 
 append_audit_event_locked(_) :-
     observability_config(_,off,_,_,_), !.
@@ -287,7 +289,7 @@ current_observability_snapshot(
           findall(activity(Kind,Key,Principal,Transport,Since),
                   observability_activity(Kind,Key,Principal,Transport,Since,active),
                   Activities),
-          findall(Event, observability_event(_,Event), Events) )).
+          findall(Event, clause(observability_event(_,Event),true), Events) )).
 
 activity_count(Kind, Activities, Count) :-
     findall(Key, member(activity(Kind,Key,_,_,_), Activities), Keys),

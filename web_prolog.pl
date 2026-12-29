@@ -224,19 +224,28 @@ retire_websocket_namespace(Namespace) :-
          rpc:dispose_namespace_promises(Namespace)),
         receiver_lineage:close_connection(Namespace)).
 
+% Commit the effects of each frame, then unwind its temporary terms on
+% the way back to repeat. The relay uses the same boundary per message.
 read_loop(WS, Relay, Reader, Profile, Sandbox, Principal, Identity) :-
+    repeat,
+    (   read_step(WS, Relay, Reader, Profile, Sandbox, Principal, Identity, Continue)
+    ->  Continue \== true
+    ;   !, fail
+    ), !.
+
+read_step(WS, Relay, Reader, Profile, Sandbox, Principal, Identity, Continue) :-
     ws_receive(WS, Frame),
     ( Frame = text(Text) ->
         catch(( check_ws_frame_size(Text),
                 dispatch_text(Text, Relay, Reader, Profile, Sandbox,
                               Principal, Identity) ), Error,
               web_prolog:read_dispatch_error(WS, Relay, Error)),
-        read_loop(WS, Relay, Reader, Profile, Sandbox, Principal, Identity)
+        Continue = true
     ; Frame = close(Code, Reason) ->
         Relay ! '$peer_close'(Code, Reason)
     ; Frame == end_of_file ->
         true
-    ; read_loop(WS, Relay, Reader, Profile, Sandbox, Principal, Identity)
+    ; Continue = true
     ).
 
 % A stopped relay cannot deliver its own error. Send the ordinary protocol
@@ -450,7 +459,13 @@ dispatch(spawn, JSON, Relay, Reader, Profile, Sandbox) :- !,
     ; sandbox_prepare_spawn(Sandbox,Profile,actor_context,Goal,Options0,
                             GuardedGoal,PreparedOptions)),
     safe_spawn_options(PreparedOptions, Options1),
-    spawn_io_options(JSON, Relay, Options1, Options),
+    spawn_io_options(JSON, Relay, Options1, Prepared),
+    % Only the checked, ordinary local wire entry may lease a private name.
+    % Session and framework actors can retain module-qualified callbacks.
+    ( Sandbox \== off, IsFramework == no, \+ memberchk(node(_), Prepared)
+    -> Options = ['$private_slot'|Prepared]
+    ;  Options = Prepared
+    ),
     spawn_reply_context(spawn, JSON, Context),
     relay_request(Relay, '$spawn'(GuardedGoal, Options, Reader, Context)),
     await_relay_spawn(Reader).
@@ -615,7 +630,7 @@ peer_send_target(JSON, RuntimePid) :-
 
 local_actor_for_wire_pid(WirePid, RuntimePid) :-
     with_mutex('$browser_actor_capabilities',
-               browser_actor_capability(_, WirePid, RuntimePid0)),
+               clause(browser_actor_capability(_, WirePid, RuntimePid0),true)),
     !,
     RuntimePid = RuntimePid0,
     actors:actor_thread(RuntimePid, _).
@@ -652,15 +667,18 @@ actors:hook_prompt_relay(Endpoint) :- valid_io_endpoint(Endpoint), !.
 actors:hook_prompt_relay(Relay) :- browser_relay(Relay).
 
 relay_loop(WS) :-
-    receive({
-        '$ws_close' ->
-            web_prolog:relay_message(WS, '$ws_close') ;
-        Message ->
-            ( catch(web_prolog:relay_message(WS, Message), Error,
-                    web_prolog:send_event(WS, error(Error))),
-              web_prolog:relay_loop(WS)
-            )
-    }, []).
+    repeat,
+    (   receive({
+            '$ws_close' ->
+                web_prolog:relay_message(WS, '$ws_close') ;
+            Message ->
+                ( catch(web_prolog:relay_message(WS, Message), Error,
+                        web_prolog:send_event(WS, error(Error))),
+                  Continue = true )
+        }, [])
+    ->  Continue \== true
+    ;   !, fail
+    ), !.
 
 relay_message(WS, '$lineage'(Namespace,Message)) :- !,
     catch(actors:with_actor_namespace(Namespace,
@@ -923,7 +941,7 @@ fresh_wire_pid(WirePid) :-
     repeat,
     random_between(1000000000, 9999999999, Candidate),
     \+ relay_actor(Candidate, _, _),
-    \+ browser_actor_capability(_, Candidate, _),
+    \+ clause(browser_actor_capability(_, Candidate, _),true),
     !,
     WirePid = Candidate.
 
@@ -1254,7 +1272,7 @@ actors:hook_send(WirePid, Message) :-
     % interruptible local I/O must not enter the browser-capability mutex.
     \+ actors:actor_thread(WirePid, _),
     with_mutex('$browser_actor_capabilities',
-               browser_actor_capability(_, WirePid, RuntimePid)),
+               clause(browser_actor_capability(_, WirePid, RuntimePid),true)),
     WirePid \== RuntimePid,
     actors:actor_send(RuntimePid, Message).
 
@@ -1266,7 +1284,7 @@ actors:hook_exit(WirePid, Reason) :-
     % interruptible local I/O must not enter the browser-capability mutex.
     \+ actors:actor_thread(WirePid, _),
     with_mutex('$browser_actor_capabilities',
-               browser_actor_capability(_, WirePid, RuntimePid)),
+               clause(browser_actor_capability(_, WirePid, RuntimePid),true)),
     WirePid \== RuntimePid,
     actors:exit(RuntimePid, Reason).
 

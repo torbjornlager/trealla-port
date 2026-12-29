@@ -50,30 +50,33 @@ policy before actor creation.
          error(permission_error(create, mutex, '$isolation_listing'), _),
          true).
 
-actors_library_file(ActorsFile) :-
-    absolute_file_name('actors.pl', ActorsFile, []).
+:- dynamic bootstrap_loaded/1.
 
-toplevel_library_file(ToplevelFile) :-
-    absolute_file_name('toplevel_actors.pl', ToplevelFile, []).
+% The first import uses the runtime file, including for names shared with
+% Trealla libraries. Only reuse a name after that import has succeeded.
+% Repeated file loads otherwise retain module declarations in the imported
+% libraries. Each actor still receives its own original import list.
+import_bootstrap(Module, Name) :-
+    bootstrap_library(Name, File),
+    call_in_module(Module, use_module(File)),
+    remember_bootstrap(Name, File).
 
-sandbox_library_file(SandboxFile) :-
-    absolute_file_name('sandbox_policy.pl', SandboxFile, []).
+import_bootstrap(Module, Name, Imports) :-
+    bootstrap_library(Name, File),
+    call_in_module(Module, use_module(File, Imports)),
+    remember_bootstrap(Name, File).
 
-rpc_library_file(RpcFile) :-
-    absolute_file_name('rpc.pl', RpcFile, []).
+bootstrap_library(Name, File) :-
+    ( bootstrap_loaded(Name) -> File = Name
+    ; atom_concat(Name, '.pl', Path),
+      absolute_file_name(Path, File, [])
+    ).
 
-parallel_library_file(ParallelFile) :-
-    absolute_file_name('parallel.pl', ParallelFile, []).
-
-server_actor_library_file(ServerActorFile) :-
-    absolute_file_name('server_actor.pl', ServerActorFile, []).
-
-supervisor_actor_library_file(SupervisorActorFile) :-
-    absolute_file_name('supervisor_actor.pl', SupervisorActorFile, []).
-
-actor_api_library_file(ActorApiFile) :-
-    absolute_file_name('actor_api.pl', ActorApiFile, []).
-
+remember_bootstrap(Name, File) :-
+    ( Name == File -> true
+    ; with_mutex('$isolation_listing',
+        ( bootstrap_loaded(Name) -> true ; assertz(bootstrap_loaded(Name)) ))
+    ).
 
                 /*******************************
                 *       PUBLIC OPERATIONS      *
@@ -187,17 +190,16 @@ read_stream_bytes(Stream, Bytes) :-
 
 :- multifile prepare_activation_goal/5.
 run_actor(Pid, GoalModule, Goal, Options, Parent) :-
-    fresh_namespace(Module),
     actors:make_ref(PrepareToken),
     catch(
         setup_call_cleanup(
-            true,
+            actor_module_name(GoalModule, Options, Module, Lease),
             in_temporary_module(
                 Module,
                 isolation:prepare_actor_and_signal(
                     Pid, GoalModule, Goal, Options, Module, Prepared, Parent, PrepareToken),
                 isolation:run_prepared_actor_goal(Module, Prepared, Options)),
-            forget_actor_module(Pid, Module)),
+            release_actor_module(Pid, Module, Lease)),
         '$actor_prepare_error'(PrepareToken, Error),
         ( actors:actor_send(
               Parent, '$actor_started'(Pid, error(Error))),
@@ -255,9 +257,13 @@ prepare_actor_module(Pid, _GoalModule, Options, Module) :-
     ).
 
 prepare_actor_bootstrap(Module, [], none) :- !,
+    import_bootstrap(Module, actors),
+    import_bootstrap(Module, actor_api),
+    call_in_module(Module, dynamic('$actor_call'/1)),
     minimal_bootstrap_text(Module, Bootstrap),
     load_text(Bootstrap, [module(Module)]).
 prepare_actor_bootstrap(Module, _, _) :-
+    bootstrap_imports(Module),
     bootstrap_text(Module, Bootstrap),
     load_text(Bootstrap, [module(Module)]).
 
@@ -916,21 +922,89 @@ source_predicate_indicator(PI, Name, Arity) :-
                 *       MODULE BOOTSTRAP       *
                 *******************************/
 
+% A lease owns the name only. in_temporary_module/3 always creates a
+% fresh module and destroys it before cleanup returns a slot. Failed
+% destruction must never make that slot available to another actor.
+:- dynamic idle_actor_module/1.
+
+actor_module_name(web_prolog, Options, Module, leased) :-
+    memberchk('$private_slot', Options), !,
+    with_mutex('$actor_registry',
+        ( retract(idle_actor_module(Idle)) -> Module = Idle
+        ; flag('$private_module_slot', N, N+1),
+          format(atom(Module), '$trealla_actor_slot_~d', [N])
+        )).
+actor_module_name(_, _, Module, unique) :- fresh_namespace(Module).
+
+release_actor_module(Pid, Module, Lease) :-
+    forget_actor_module(Pid, Module),
+    ( Lease == leased, \+ current_module(Module)
+    -> with_mutex('$actor_registry', assertz(idle_actor_module(Module)))
+    ; true ).
+
 fresh_namespace(Module) :-
     actors:make_ref(Id),
     format(atom(Module), '$trealla_actor_~w', [Id]).
 
+bootstrap_imports(Module) :-
+    import_bootstrap(Module, integer_relations, [succ/2]),
+    import_bootstrap(Module, statechart_actor),
+    import_bootstrap(Module, actors),
+    import_bootstrap(Module, toplevel_actors, [toplevel_spawn/1,toplevel_spawn/2,toplevel_call/2,toplevel_call/3,toplevel_call_synch/3,toplevel_call_synch/4,toplevel_next_synch/2,toplevel_next_synch/3,toplevel_next/1,toplevel_next/2,toplevel_halt/1,toplevel_halt/2,toplevel_stop/1,toplevel_abort/1]),
+    import_bootstrap(Module, rpc, [rpc/2,rpc/3,promise/3,promise/4,promise_cleanup/1,yield/2,yield/3,runtime_property/1]),
+    import_bootstrap(Module, node_settings, [node_setting/2]),
+    import_bootstrap(Module, server_actor, [server_spawn/3,server_spawn/4,server_request/3,server_request/4,server_promise/3,server_promise/4,server_yield/2,server_yield/3,server_yield/4,server_upgrade/2,server_upgrade/3,server_halt/2,server_stop/2]),
+    import_bootstrap(Module, supervisor_actor, [supervisor_spawn/2,supervisor_spawn/3,supervisor_spawn_child/3,supervisor_terminate_child/3,supervisor_delete_child/3,supervisor_respawn_child/3,supervisor_which_children/2,supervisor_count_children/2,supervisor_halt/1,supervisor_stop/1]),
+    import_bootstrap(Module, parallel, []),
+    import_bootstrap(Module, sandbox_policy, [sandbox_call/5,sandbox_call/6,sandbox_call/7,sandbox_call/8,sandbox_call/9,sandbox_call/10,sandbox_call/11,sandbox_call/12,sandbox_spawn/7,sandbox_toplevel_call/7,sandbox_toplevel_synch/9,sandbox_control_catch/4,sandbox_format/2,sandbox_sleep/1,sandbox_between/3,sandbox_atom_string/2,sandbox_clause/6,sandbox_assert/5,sandbox_assert/6,sandbox_asserta/5,sandbox_asserta/6,sandbox_assertz/5,sandbox_assertz/6,sandbox_retract/5,sandbox_retractall/5,sandbox_abolish/5,sandbox_abolish/6]),
+    % Trealla can reclaim these private clauses on module destruction
+    % without waiting for every live query on the node to finish. Keep
+    % this list in sync with bootstrap_lines/2. User clauses are separate.
+    call_in_module(Module, dynamic([
+        '$actor_call'/1,
+        '$actor_clause_term'/3,
+        '$actor_cleanup'/0,
+        '$actor_copy_predicates'/2,
+        '$actor_dynamic_terms'/2,
+        '$actor_ensure_empty_pi'/1,
+        '$actor_expanded'/1,
+        '$actor_load'/1,
+        '$actor_load_shared'/1,
+        '$actor_loop_send'/3,
+        '$actor_materialize_source_predicates'/2,
+        '$actor_prepare_pi'/2,
+        '$actor_qualify_goal'/2,
+        '$actor_qualify_receive'/2,
+        '$actor_qualify_receive_body'/2,
+        '$actor_qualify_receive_guard'/2,
+        '$actor_qualify_receive_head'/2,
+        '$actor_qualify_receive_options'/2,
+        '$actor_qualify_source'/2,
+        '$actor_read'/1,
+        '$actor_receive'/2,
+        '$actor_remember'/1,
+        '$actor_remember_discontiguous_pi'/1,
+        '$actor_remember_dynamic_pi'/1,
+        '$actor_remember_pi'/1,
+        '$actor_sandbox_spawn'/7,
+        '$actor_source_atom'/2,
+        '$actor_strip_source_args'/2,
+        '$actor_strip_source_module'/2,
+        '$actor_term'/1,
+        '$actor_terms'/1,
+        '$actor_text'/1,
+        '$actor_toplevel_spawn'/2,
+        first_solution/2,
+        first_solution/3,
+        parallel/1,
+        '$actor_source_pi'/1,
+        '$actor_dynamic_pi'/1,
+        '$actor_discontiguous_pi'/1,
+        '$actor_shared_pi'/1,
+        '$actor_loading_shared'/0])).
+
 bootstrap_text(Module, Text) :-
-    actors_library_file(ActorsFile),
-    toplevel_library_file(ToplevelFile),
-    sandbox_library_file(SandboxFile),
-    rpc_library_file(RpcFile),
-    parallel_library_file(ParallelFile),
-    server_actor_library_file(ServerActorFile),
-    supervisor_actor_library_file(SupervisorActorFile),
-    phrase(bootstrap_lines(Module, ActorsFile, ToplevelFile,
-                           SandboxFile, RpcFile, ParallelFile,
-                           ServerActorFile, SupervisorActorFile), Pieces),
+    phrase(bootstrap_lines(Module), Pieces),
     bootstrap_parts(Pieces,Formats,ArgumentLists),
     atomic_list_concat(Formats,Template),
     append(ArgumentLists,Arguments),
@@ -940,12 +1014,7 @@ bootstrap_parts([],[],[]).
 bootstrap_parts([Format-Args|Pieces],[Format|Formats],[Args|Arguments]) :-
     bootstrap_parts(Pieces,Formats,Arguments).
 
-minimal_bootstrap_text(_Module, Text) :-
-    actors_library_file(ActorsFile),
-    actor_api_library_file(ActorApiFile),
-    format(atom(Text),
-           ':- use_module(~q).~n:- use_module(~q).~n\'$actor_call\'(Goal0) :- isolation:sourceless_worker_goal(Goal0,Goal), call(Goal).~n',
-           [ActorsFile, ActorApiFile]).
+minimal_bootstrap_text(_Module, "'$actor_call'(Goal0) :- isolation:sourceless_worker_goal(Goal0,Goal), call(Goal).").
 
 % The combined template is constant across actors; only its small argument
 % list contains the private module name. Format once into reclaimable chars,
@@ -954,31 +1023,11 @@ minimal_bootstrap_text(_Module, Text) :-
 bootstrap_line(Format, Args) -->
     [Format-Args].
 
-bootstrap_lines(Module, ActorsFile, ToplevelFile,
-                SandboxFile, RpcFile, ParallelFile, ServerActorFile,
-                SupervisorActorFile) -->
+bootstrap_lines(Module) -->
     bootstrap_line( '%% SPDX-License-Identifier: MIT~n', []),
-    { absolute_file_name('integer_relations.pl',IntegerRelationsFile,[]) },
-    bootstrap_line( ':- use_module(~q, [succ/2]).~n', [IntegerRelationsFile]),
-    { absolute_file_name('statechart_actor.pl',StatechartFile,[]) },
-    bootstrap_line( ':- use_module(~q).~n',[StatechartFile]),
-    bootstrap_line( ':- use_module(~q).~n', [ActorsFile]),
-    bootstrap_line( ':- use_module(~q, [toplevel_spawn/1,toplevel_spawn/2,toplevel_call/2,toplevel_call/3,toplevel_call_synch/3,toplevel_call_synch/4,toplevel_next_synch/2,toplevel_next_synch/3,toplevel_next/1,toplevel_next/2,toplevel_halt/1,toplevel_halt/2,toplevel_stop/1,toplevel_abort/1]).~n', [ToplevelFile]),
-    bootstrap_line( ':- use_module(~q, [rpc/2,rpc/3,promise/3,promise/4,promise_cleanup/1,yield/2,yield/3,runtime_property/1]).~n', [RpcFile]),
-    { absolute_file_name('node_settings.pl',NodeSettingsFile,[]) },
-    bootstrap_line( ':- use_module(~q, [node_setting/2]).~n', [NodeSettingsFile]),
-    bootstrap_line( ':- use_module(~q, [server_spawn/3,server_spawn/4,server_request/3,server_request/4,server_promise/3,server_promise/4,server_yield/2,server_yield/3,server_yield/4,server_upgrade/2,server_upgrade/3,server_halt/2,server_stop/2]).~n', [ServerActorFile]),
-    bootstrap_line( ':- use_module(~q, [supervisor_spawn/2,supervisor_spawn/3,supervisor_spawn_child/3,supervisor_terminate_child/3,supervisor_delete_child/3,supervisor_respawn_child/3,supervisor_which_children/2,supervisor_count_children/2,supervisor_halt/1,supervisor_stop/1]).~n', [SupervisorActorFile]),
-    bootstrap_line( ':- use_module(~q, []).~n', [ParallelFile]),
     bootstrap_line( 'parallel(Goals) :- parallel:parallel_in(~q,Goals).~n', [Module]),
     bootstrap_line( 'first_solution(Solution,Goals) :- parallel:first_solution_in(~q,Solution,Goals,[on_fail(continue),on_error(stop)]).~n', [Module]),
     bootstrap_line( 'first_solution(Solution,Goals,Options) :- parallel:first_solution_in(~q,Solution,Goals,Options).~n', [Module]),
-    bootstrap_line( ':- use_module(~q, [sandbox_call/5,sandbox_call/6,sandbox_call/7,sandbox_call/8,sandbox_call/9,sandbox_call/10,sandbox_call/11,sandbox_call/12,sandbox_spawn/7,sandbox_toplevel_call/7,sandbox_toplevel_synch/9,sandbox_control_catch/4,sandbox_format/2,sandbox_sleep/1,sandbox_between/3,sandbox_atom_string/2,sandbox_clause/6,sandbox_assert/5,sandbox_assert/6,sandbox_asserta/5,sandbox_asserta/6,sandbox_assertz/5,sandbox_assertz/6,sandbox_retract/5,sandbox_retractall/5,sandbox_abolish/5,sandbox_abolish/6]).~n', [SandboxFile]),
-    bootstrap_line( ':- dynamic \'$actor_source_pi\'/1.~n', []),
-    bootstrap_line( ':- dynamic \'$actor_dynamic_pi\'/1.~n', []),
-    bootstrap_line( ':- dynamic \'$actor_discontiguous_pi\'/1.~n', []),
-    bootstrap_line( ':- dynamic \'$actor_shared_pi\'/1.~n', []),
-    bootstrap_line( ':- dynamic \'$actor_loading_shared\'/0.~n', []),
     bootstrap_line( '\'$actor_load_shared\'(Text) :- setup_call_cleanup(assertz(\'$actor_loading_shared\'), \'$actor_text\'(Text), retractall(\'$actor_loading_shared\')).~n', []),
     bootstrap_line( '\'$actor_load\'([]).~n', []),
     bootstrap_line( '\'$actor_load\'([src_text(Text)|Rest]) :- !, \'$actor_text\'(Text), \'$actor_load\'(Rest).~n', []),

@@ -568,10 +568,16 @@ plain_message(Target,Message,JSON) :-
     web_prolog:object([command-string_atom(send),pid-json_pid(Target),
                        message-string_atom(Message)],JSON).
 
+% A completed dispatch has no alternatives. Backtrack to the iteration
+% boundary to release its frames, bindings and temporary terms. Preserve
+% failure, exceptions and the explicit close path. The reader does likewise.
 remote_writer_loop(WS, URL) :-
-    receive({ Message -> true }, []),
-    writer_message(Message, WS, URL, Continue),
-    ( Continue == true -> remote_writer_loop(WS, URL) ; true ).
+    repeat,
+    (   receive({ Message -> true }, []),
+        writer_message(Message, WS, URL, Continue)
+    ->  Continue \== true
+    ;   !, fail
+    ), !.
 
 writer_message('$return_json'(Id,send(Target,Message)), WS, _, true) :- !,
     ( actors:self(Writer), delivery_order:ordered_writer(Writer) ->
@@ -581,7 +587,9 @@ writer_message('$remote_json'(JSON), WS, _, true) :- !,
     web_prolog_send(WS, JSON).
 writer_message('$remote_set_target'(Pid,Target),_,_,true) :- !,
     writer_targets(Targets),maplist(retarget_toplevel(Pid,Target),Targets,Retargeted),
-    nb_setval('$distribution_targets',Retargeted).
+    ( take_retired_target(Pid) ->
+        nb_setval('$distribution_targets',[target(Pid,Target,dead,transparent)|Retargeted])
+    ; nb_setval('$distribution_targets',Retargeted) ).
 writer_message('$remote_toplevel_call_target'(Pid,Target,JSON,ExactJSON),WS,URL,true) :- !,
     writer_message('$remote_set_target'(Pid,Target),WS,URL,true),
     writer_message('$remote_toplevel_call'(JSON,ExactJSON),WS,URL,true).
@@ -785,6 +793,7 @@ writer_targets(Targets) :-
     ( nb_current('$distribution_targets', Targets) -> true ; Targets = [] ).
 
 writer_add_target(WirePid, Target, Mode) :-
+    ( take_retired_target(WirePid) -> true ; true ),
     writer_targets(Targets),
     nb_setval('$distribution_targets',
            [target(WirePid, Target, live, Mode)|Targets]).
@@ -869,6 +878,8 @@ writer_deliver_event(WirePid, Event) :-
     writer_targets(Targets),
     ( memberchk(target(WirePid, Target, _, Mode), Targets) ->
         writer_deliver_target_event(Mode, WirePid, Target, Event)
+    ; retired_target(WirePid, OldTarget) ->
+        writer_deliver_target_event(transparent, WirePid, OldTarget, Event)
     ; writer_owner(Owner), Owner ! Event
     ).
 
@@ -894,7 +905,11 @@ take_wire_monitors([Monitor|Monitors], WirePid, Watchers, [Monitor|Rest]) :-
 deliver_wire_downs([], _, _).
 deliver_wire_downs([monitor(Ref, Watcher)|Watchers], Pid, Reason) :-
     Watcher ! down(Pid, Ref, Reason),
+    forget_wire_monitor(Watcher,Pid,Ref),
     deliver_wire_downs(Watchers, Pid, Reason).
+
+forget_wire_monitor(Watcher,Pid,Ref) :-
+    with_mutex('$actor_registry',retractall(actors:monitor(Watcher,Pid,Ref))).
 
 cleanup_transparent_pid(Pid) :-
     manager_forget_route_if_running(Pid),
@@ -903,8 +918,13 @@ cleanup_transparent_pid(Pid) :-
 writer_note_terminal(Type, WirePid) :-
     ( Type == down ; Type == halted ), !,
     writer_targets(Targets),
-    mark_writer_target_dead(Targets, WirePid, Marked),
-    nb_setval('$distribution_targets', Marked).
+    ( Type == down, history_key(WirePid,Key),
+      once(select(target(WirePid,Target,_,Mode),Targets,Rest)),
+      Mode == transparent, integer(Target)
+    -> remember_retired_target(Key,WirePid,Target),
+       nb_setval('$distribution_targets', Rest)
+    ; mark_writer_target_dead(Targets, WirePid, Marked),
+      nb_setval('$distribution_targets', Marked) ).
 writer_note_terminal(_, _).
 
 mark_writer_target_dead([], _, []).
@@ -914,9 +934,44 @@ mark_writer_target_dead([target(WirePid, Target, _, Mode)|Targets], WirePid,
 mark_writer_target_dead([Target|Targets], WirePid, [Target|Marked]) :-
     mark_writer_target_dead(Targets, WirePid, Marked).
 
+% A terminal transparent target still matters for late events and for
+% aliases registered after down. Keep exact ten-digit PID tokens grouped
+% by recipient in bounded-key, thread-local buckets. Only the writer uses
+% this state. Its lifetime ends with the connection. Other PID shapes
+% retain the original list representation.
+history_key(Pid,Key) :-
+    integer(Pid), Pid>=1000000000, Pid=<9999999999,
+    Bucket is Pid mod 1024,
+    atomic_list_concat(['$retired_targets_',Bucket],Key).
+
+remember_retired_target(Key,Pid,Target) :-
+    ( nb_current(Key,Bucket) -> true ; Bucket=[] ),
+    ( select(group(Target,Old),Bucket,Others) -> true ; Old='',Others=Bucket ),
+    atomic_list_concat([Old,'+',Pid],New),
+    nb_setval(Key,[group(Target,New)|Others]).
+
+retired_target(Pid,Target) :-
+    history_key(Pid,Key), nb_current(Key,Bucket),
+    atomic_list_concat(['+',Pid],Token),
+    member(group(Target,Ids),Bucket), sub_atom(Ids,_,_,_,Token), !.
+
+take_retired_target(Pid) :-
+    history_key(Pid,Key), nb_current(Key,Bucket),
+    atomic_list_concat(['+',Pid],Token),
+    % All three offsets must be free for Trealla to search for the ground
+    % token directly. The delimiter and ten digits already fix its length.
+    select(group(Target,Ids),Bucket,Rest), sub_atom(Ids,N,_,Tail,Token), !,
+    sub_atom(Ids,0,N,_,Before), sub_atom(Ids,_,Tail,0,After),
+    atom_concat(Before,After,Left),
+    ( Left == '' -> Next=Rest ; Next=[group(Target,Left)|Rest] ),
+    nb_setval(Key,Next).
+
+retired_alias(URL,Address) :-
+    ground(Address), Address=Pid@URL, retired_target(Pid,_).
+
 writer_notify_connection_closed(URL) :-
     writer_known_remote_pids(URL,Pids),
-    actors:remove_remote_aliases(Pids),
+    actors:remove_remote_aliases(Pids,distribution:retired_alias(URL)),
     writer_close_waiters,
     writer_targets(Targets),
     notify_live_targets(Targets, URL),
@@ -964,20 +1019,27 @@ notify_wire_monitors([_|Monitors], WirePid, URL) :-
     notify_wire_monitors(Monitors, WirePid, URL).
 
 remote_reader_loop(WS, URL, Writer) :-
+    repeat,
+    (   remote_reader_step(WS, URL, Writer, Continue)
+    ->  Continue \== true
+    ;   !, fail
+    ), !.
+
+remote_reader_step(WS, URL, Writer, Continue) :-
     catch(web_prolog_receive(WS, Message), Error, Message = reader_error(Error)),
     ( Message = pairs(_) ->
         catch(dispatch_remote_event(Message, URL, Writer), EventError, true),
         ( nonvar(EventError), EventError=error(timeout_error(peer_delivery,stream),delivery_order) ->
             connection_lost(Writer,URL,EventError)
         ; ( nonvar(EventError) -> notify_connection_error(Writer, EventError) ; true ),
-          remote_reader_loop(WS, URL, Writer) )
+          Continue = true )
     ; Message = close(Code, Reason) ->
         connection_lost(Writer, URL, close(Code, Reason))
     ; Message == end_of_file ->
         connection_lost(Writer, URL, end_of_file)
     ; Message = reader_error(Error) ->
         connection_lost(Writer, URL, Error)
-    ; remote_reader_loop(WS, URL, Writer)
+    ; Continue = true
     ).
 
 dispatch_remote_event(JSON, URL, Writer) :-
@@ -1323,11 +1385,16 @@ actors:hook_exit(Pid, Reason) :-
 actors:hook_monitor(Watcher, RemotePid, Ref) :-
     remote_pid_writer(RemotePid, Writer, WirePid),
     self(Caller),
-    Writer ! '$transparent_monitor'(WirePid, Ref, Watcher, Caller),
-    receive({ '$transparent_monitor_ready'(Ref) -> true },
-            [timeout(2),
-             on_timeout(throw(error(remote_monitor_timeout(RemotePid),
-                                    monitor/2))) ]).
+    % Publish ownership before the writer can deliver a down. Publishing
+    % after its acknowledgement could resurrect an already-ended monitor.
+    setup_call_cleanup(
+        with_mutex('$actor_registry',assertz(actors:monitor(Watcher,RemotePid,Ref))),
+        ( Writer ! '$transparent_monitor'(WirePid, Ref, Watcher, Caller),
+          once(receive({ '$transparent_monitor_ready'(Ref) -> true },
+                [timeout(2),on_timeout(throw(error(remote_monitor_timeout(RemotePid),
+                                                    monitor/2)))])),
+          Installed = true ),
+        ( Installed == true -> true ; forget_wire_monitor(Watcher,RemotePid,Ref) )).
 
 actors:hook_demonitor(Ref) :-
     self(Watcher),actors:monitor(Watcher, RemotePid, Ref),
@@ -1447,17 +1514,28 @@ wait_distribution_manager(Attempts) :-
       wait_distribution_manager(Next)
     ).
 
+% Keep only the current node and route tables across requests. They
+% contain concrete handles and addresses, and belong to this thread.
+% A tail call alone can keep escaped terms from older requests alive.
 distribution_manager_start :-
-    distribution_manager_loop([], []).
+    nb_setval('$distribution_state', state([], [])),
+    repeat,
+    (   distribution_manager_step
+    ->  fail
+    ;   !, fail
+    ).
 
-distribution_manager_loop(Nodes, Routes) :-
+distribution_manager_step :-
+    nb_getval('$distribution_state', state(Nodes, Routes)),
     thread_get_message(Envelope),
     manager_key(Key),
     (nonvar(Envelope),Envelope='$distribution_control'(Supplied,Message),Supplied==Key
     -> catch(manager_message(Message,Nodes,Routes,NextNodes,NextRoutes),_,
              (NextNodes=Nodes,NextRoutes=Routes))
     ; NextNodes=Nodes,NextRoutes=Routes),
-    distribution_manager_loop(NextNodes, NextRoutes).
+    ( NextNodes == Nodes, NextRoutes == Routes -> true
+    ; nb_setval('$distribution_state', state(NextNodes, NextRoutes))
+    ).
 
 % A public language send to the host alias is not an internal control call.
 % Authenticate local manager messages with a process-private 128-bit key.
@@ -1581,7 +1659,7 @@ exported_local_pid(_Writer, Pid, WirePid@URL) :-
     web_prolog:current_node_url(URL),
     !,
     (   with_mutex('$browser_actor_capabilities',
-                   web_prolog:browser_actor_capability(_, WirePid0, Pid))
+                   clause(web_prolog:browser_actor_capability(_, WirePid0, Pid),true))
     ->  WirePid = WirePid0
     ;   WirePid = Pid
     ).
