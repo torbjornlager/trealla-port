@@ -39,8 +39,8 @@ namespace_disposal_resources :-
     make_ref(Local),rpc:start_promise(Local,sleep(60),300),
     make_ref(HTTP),rpc:promise_transaction(
         rpc:new_promise_state(HTTP,_,client_namespace(http_client(test_http_owner)))),
-    namespace_tests:run_scope(P,(yield(Pending,timeout,[timeout(0)])),ok),
-    namespace_tests:run_scope(P,(yield(Pending,Waiting,[timeout(0),on_timeout(Waiting=waiting)])),ok),
+    namespace_tests:run_scope(P,(rpc:yield(Pending,timeout,[timeout(0)])),ok),
+    namespace_tests:run_scope(P,(rpc:yield(Pending,Waiting,[timeout(0),on_timeout(Waiting=waiting)])),ok),
     % Namespace disposal bypasses caller ownership only for its recorded owner.
     web_prolog:retire_websocket_namespace(NS),web_prolog:retire_websocket_namespace(NS),
     assert_disposed(Pending,PendingR),assert_disposed(Ready,ReadyR),
@@ -49,9 +49,9 @@ namespace_disposal_resources :-
     namespace_tests:run_scope(P,rpc_namespace_tests:create_test_promise(Other),Rejected),
     Rejected=error(error(permission_error(create,promise,client_namespace(NS)),_)),
     actors:actor_thread(P,_),rpc:promise_active(Kept),rpc:promise_active(Local),rpc:promise_active(HTTP),
-    namespace_tests:run_scope(Other,(yield(Kept,timeout,[timeout(0)])),ok),
+    namespace_tests:run_scope(Other,(rpc:yield(Kept,timeout,[timeout(0)])),ok),
     rpc:deliver_promise_answer(Kept,success([retained],false)),
-    namespace_tests:run_scope(Other,yield(Kept,success([retained],false)),ok),assert_disposed(Kept,KeptR),
+    namespace_tests:run_scope(Other,rpc:yield(Kept,success([retained],false)),ok),assert_disposed(Kept,KeptR),
     promise_cleanup(Local),rpc:dispose_promise(HTTP),web_prolog:retire_websocket_namespace(OtherNS),
     namespace_tests:stop_scope(P),namespace_tests:stop_scope(Other),
     writeln('pending/ready resources reclaimed; survivors, callbacks, retry and other owners preserved: ok').
@@ -69,7 +69,7 @@ namespace_late_completion :-
     writeln('completion after namespace closure cannot republish; actor survives: ok').
 namespace_disposal_collector :-
     namespace_tests:new_scope(NS,P),create_in_scope(P,Ref,R),make_ref(Request),
-    P ! run(Request,yield(Ref,_)),await(rpc_namespace_tests:has_collector(Ref),200),
+    P ! run(Request,rpc:yield(Ref,_)),await(rpc_namespace_tests:has_collector(Ref),200),
     web_prolog:retire_websocket_namespace(NS),
     receive({scope_result(Request,Result) -> true},[timeout(2),on_timeout(fail)]),
     Result=error(error(existence_error(promise,Ref),_)),assert_disposed(Ref,R),
