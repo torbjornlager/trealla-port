@@ -433,25 +433,33 @@ node_copy_option(Name, Options, Input, Output) :-
 %
 %   Accept continuously, starting an independent thread for each HTTP or
 %   WebSocket connection.
+%
+%   Backtrack after each handoff to release temporary listener terms.
+%   No bindings escape the batch. The worker has its own copy of the goal
+%   and the shared connection registry survives backtracking.
 
-node_loop(Port, S, WebSocketHandler, WebSocketOptions, Profile, Sandbox,
-          RelationPatterns) :-
+node_loop(Port, S, H, O, Profile, Sandbox, Relations) :-
+    ( node_is_stopping(Port)
+    -> true
+    ; \+ \+ node_batch(1, Port, S, H, O, Profile, Sandbox, Relations),
+      node_loop(Port, S, H, O, Profile, Sandbox, Relations)
+    ).
+
+node_batch(0, _, _, _, _, _, _, _) :- !.
+node_batch(N, Port, S, H, O, Profile, Sandbox, Relations) :-
     ( node_is_stopping(Port)
     -> true
     ; accept_node_connection(Port, S, ReportedPeer, C)
     -> ( node_is_stopping(Port)
        -> safe_close_stream(C)
        ; node_connection_peer(C, ReportedPeer, Peer),
-         dispatch_node_connection(Port, C, Peer, WebSocketHandler,
-                                  WebSocketOptions, Profile, Sandbox,
-                                  RelationPatterns),
-         node_loop(Port, S, WebSocketHandler, WebSocketOptions,
-                   Profile, Sandbox, RelationPatterns)
+         dispatch_node_connection(Port, C, Peer, H, O, Profile, Sandbox, Relations),
+         Next is N - 1,
+         node_batch(Next, Port, S, H, O, Profile, Sandbox, Relations)
        )
     ; node_is_stopping(Port)
     -> true
-    ; node_loop(Port, S, WebSocketHandler, WebSocketOptions,
-                Profile, Sandbox, RelationPatterns)
+    ; node_batch(N, Port, S, H, O, Profile, Sandbox, Relations)
     ).
 
 accept_node_connection(Port, S, Peer, C) :-
