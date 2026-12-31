@@ -1,9 +1,16 @@
 # Porting `library(actors)` (and friends) to Trealla Prolog
 
+**Web Prolog 0.8 · Experimental research milestone**
+
+[Research findings and data](research/0.8/README.md) · [Reproduction guide](research/0.8/REPRODUCE.md) · [Open work](TODO.md)
+
+This snapshot preserves the actor, transport and interoperability experiments.
+Full conformance and eight-hour reliability on Trealla 4.2.18 remain open.
+The 0.8 label identifies this Web Prolog port, independently of Trealla's version.
+
 Status report on porting the simple node from SWI-Prolog to
 [Trealla Prolog](https://github.com/trealla-prolog/trealla)
-(currently tested on v4.2.12; earlier actor/RPC work was also tested on
-v3.13.10, v2.99.12, v2.99.6, and v2.97.13).
+(build default v4.2.12, with bounded module-lifetime checks on v4.2.18).
 
 Trealla 4 ships its own actors and WebSocket modules. In node source, use
 `use_module('./actors.pl')` and `use_module('./websocket.pl')` to select this
@@ -187,7 +194,7 @@ suite covers the 18 SWI semantics plus private-source and policy integration.
 
 ## Test results
 
-Current native reliability verification uses Trealla v4.2.12. The current
+The historical native matrix used Trealla v4.2.12. The current
 node cleanup requires the public `sig_atomic/1` introduced in v3.14.10; the test
 runner requires that version or newer. Earlier manual/interoperability results
 on v3.13.10 and the original 30 tests on v2.99.6/v2.99.12 are historical results.

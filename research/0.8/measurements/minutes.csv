@@ -1,0 +1,56 @@
+trial,end_s,mean_peer_rss_mib,median_batch_ms,p95_batch_ms,batches,over_200ms
+Previous memory fix,60,54.109,71.221,75.189,600,0
+Previous memory fix,120,56.777,71.703,75.548,600,0
+Previous memory fix,180,58.207,72.215,76.13,600,0
+Previous memory fix,240,58.729,72.679,77.459,600,0
+Previous memory fix,300,63.162,73.572,78.943,600,0
+Previous memory fix,360,65.549,75.073,80.772,600,0
+Previous memory fix,420,66.721,77.1,82.729,600,0
+Previous memory fix,480,68.83,79.742,88.177,600,1
+Previous memory fix,540,70.371,82.439,89.439,600,0
+Previous memory fix,600,70.746,85.561,93.359,600,0
+Previous memory fix,660,72.625,89.154,96.444,600,0
+Previous memory fix,720,75.139,92.97,99.926,600,0
+Previous memory fix,780,77.252,97.125,104.055,600,0
+Previous memory fix,840,77.613,101.993,112.538,600,0
+Previous memory fix,900,79.725,107.099,116.798,600,0
+PID and name changes,60,54.84,70.599,85.909,600,0
+PID and name changes,120,56.645,74.966,93.278,600,0
+PID and name changes,180,57.422,76.209,101.602,600,0
+PID and name changes,240,58.242,78.329,108.803,600,0
+PID and name changes,300,60.648,80.309,114.23,600,0
+PID and name changes,360,62.549,74.881,82.425,600,0
+PID and name changes,420,65.178,76.951,82.157,600,0
+PID and name changes,480,66.41,79.3,85.324,600,0
+PID and name changes,540,67.842,82.05,88.118,600,0
+PID and name changes,600,69.283,85.535,93.457,600,2
+PID and name changes,660,70.127,89.141,96.305,600,0
+PID and name changes,720,72.168,92.757,100.799,600,0
+PID and name changes,780,73.176,96.764,105.395,600,1
+PID and name changes,840,75.818,101.17,109.553,600,0
+PID and name changes,900,76.07,106.594,115.533,600,0
+PID and name changes,960,77.877,113.414,132.442,600,2
+PID and name changes,1020,79.49,118.88,128.042,600,1
+PID and name changes,1080,79.293,126.127,138.55,600,0
+PID and name changes,1140,81.262,152.492,208.365,600,206
+PID and name changes,1200,76.688,214.599,224.056,552,551
+With writer cleanup,60,53.158,65.019,86.892,600,1
+With writer cleanup,120,53.295,64.899,78.576,600,0
+With writer cleanup,180,53.594,67.849,78.96,600,0
+With writer cleanup,240,53.865,65.547,78.301,600,0
+With writer cleanup,300,54.002,65.963,82.636,600,0
+With writer cleanup,360,54.031,70.454,81.26,600,0
+With writer cleanup,420,54.027,68.266,77.947,600,0
+With writer cleanup,480,54.271,66.771,79.255,600,0
+With writer cleanup,540,54.449,70.655,76.995,600,0
+With writer cleanup,600,54.348,70.604,80.012,600,2
+With writer cleanup,660,54.406,70.056,76.465,600,0
+With writer cleanup,720,54.555,70.886,78.123,600,0
+With writer cleanup,780,54.771,71.695,77.691,600,0
+With writer cleanup,840,54.881,71.699,75.544,600,0
+With writer cleanup,900,55.145,71.742,77.394,600,0
+With writer cleanup,960,55.314,71.366,76.383,600,0
+With writer cleanup,1020,55.141,71.663,75.621,600,0
+With writer cleanup,1080,55.535,71.695,77.012,600,0
+With writer cleanup,1140,55.344,71.719,76.044,600,0
+With writer cleanup,1200,55.557,71.892,76.683,600,0

@@ -1,0 +1,740 @@
+--- actors.pl
++++ actors.pl
+@@ -108,10 +108,8 @@
+ 
+ ## Deferred messages {#actors-deferred}
+ 
+-When receive/1,2 scans the mailbox and finds messages that do not
+-match any clause, those messages are moved to a per-thread non-backtrackable
+-*deferred list*. Deferred messages are re-offered to the next receive call
+-before the live mailbox is consulted.
++The logical mailbox consists of an optional older prefix followed by the
++native queue. Numbered packets preserve the protocol cleanup boundary.
+ 
+ ## Example {#actors-example}
+ 
+@@ -162,6 +160,7 @@
+ :- meta_predicate(receive(:, +)).
+ :- meta_predicate(discard_deferred(1)).
+ 
++:- use_module(library(freeze)).
+ :- use_module(native_thread_control, []).
+ :- use_module(isolation).
+ :- use_module(integer_relations,[succ/2]).
+@@ -194,6 +193,20 @@
+          true).
+ 
+ 
++% A fixed pool avoids per-actor mutex allocation and flag accumulation.
++% A PID always uses the same mutex and counter, even when reached by name.
++% Hash collisions serialize unrelated actors but cannot mix their queues.
++:- dynamic delivery_lane/3.
++:- forall(between(0,15,I),
++          ( delivery_lane(I,_,_) -> true
++          ; format(atom(Key),'$wp_mailbox_~d',[I]),
++            mutex_create(M,[]), assertz(delivery_lane(I,M,Key))
++          )).
++
++send_lock(Pid, M, Key) :-
++    Index is Pid mod 16,
++    delivery_lane(Index, M, Key), !.
++
+ %!  spawn(:Goal) is det.
+ %!  spawn(:Goal, -Pid) is det.
+ %!  spawn(:Goal, -Pid, +Options) is det.
+@@ -406,7 +419,9 @@
+     with_mutex('$actor_registry',
+         spawn_local_locked(Self, GoalModule, Goal, Options, Namespace,
+                            Visibility, Pid)),
+-    thread_get_message('$actor_started'(Pid, StartResult)),
++    thread_self(ParentBox),
++    freeze(Packet, actors:probe_started(Packet, Pid, StartResult)),
++    thread_get_message(ParentBox, Packet, []),
+     ( StartResult == ok
+     -> true
+     ; StartResult = error(Error),
+@@ -497,10 +512,7 @@
+ 
+ start(Parent, Pid, GoalModule, Goal, Options) :-
+     thread_self(Thread),
+-    with_mutex('$actor_registry',
+-        ( assertz(pid_thread(Pid, Thread)),
+-          assertz(thread_pid(Thread, Pid))
+-        )),
++    with_mutex('$actor_registry', install_route(Pid, Thread)),
+     % exit/1 records the public reason before throwing this private unwind.
+     % Swallow only that control token; all ordinary exceptions must reach
+     % Trealla's final thread status for monitor delivery. run_actor/5 signals
+@@ -540,11 +552,13 @@
+ % same mutex used by closure. Cleanup can then signal only activated actors.
+ signal_actor_started(Pid, Parent) :-
+     actor_namespace(Pid,Namespace),Namespace=ws_lineage(_,_),!,
+-    actor_thread(Parent,ParentThread),
+     with_mutex('$actor_registry',
+-        (ensure_registry_namespace_open(Namespace),
+-         thread_send_message(ParentThread,'$actor_started'(Pid,ok)),
+-         retractall(lineage_preparing(Pid)))).
++        ( ensure_registry_namespace_open(Namespace),
++          pid_thread(Parent, ParentThread),
++          send_lock(Parent, M, Key),
++          sig_atomic(with_mutex(M, post_locked(ParentThread, Key, '$actor_started'(Pid,ok)))),
++          retractall(lineage_preparing(Pid))
++        )).
+ signal_actor_started(Pid, Parent) :- actor_send(Parent,'$actor_started'(Pid,ok)).
+ 
+ set_spawn_io_target(_Parent, Options) :-
+@@ -651,8 +665,8 @@
+     -> true
+     ; Status = noproc
+     ),
+-    retractall(pid_thread(Pid, _)),
+-    retractall(thread_pid(_, Pid)),
++    send_lock(Pid, M, _),
++    with_mutex(M, (retractall(pid_thread(Pid, _)), retractall(thread_pid(_, Pid)))),
+     ( retract(exit_reason(Pid, Explicit)) -> Reason = Explicit
+     ; Reason = Status
+     ),
+@@ -675,10 +689,19 @@
+ self_for_thread(Thread, Self) :-
+     ( thread_pid(Thread, Existing) -> Self = Existing
+     ; make_pid_unlocked(Self),
+-      assertz(pid_thread(Self, Thread)),
+-      assertz(thread_pid(Thread, Self))
++      install_route(Self, Thread)
+     ).
+ 
++% Startup and retirement hold the registry first, then the destination
++% lock. Posting takes only the latter and rechecks the live route inside.
++install_route(Pid, Thread) :-
++    % Both callers run on Thread. Avoid a missing-key exception on its
++    % first scan, but self/1 inside a guard must leave the owner intact.
++    '$gvar_keys'(Keys),
++    ( memberchk('$wp_reading',Keys) -> true ; nb_setval('$wp_reading',0) ),
++    send_lock(Pid, M, _),
++    with_mutex(M, (assertz(pid_thread(Pid, Thread)), assertz(thread_pid(Thread, Pid)))).
++
+ %!  actor_thread(+Pid, -NativeThread) is semidet.
+ %
+ %   Resolve a public logical actor PID to Trealla's private thread handle.
+@@ -1092,11 +1115,15 @@
+     self(Self),
+     retractall(delayed_send(_, _, Self)).
+ 
++% Names and services are atoms. Skip their namespace lookup for integer
++% PIDs, but always give the routing hooks their normal opportunity.
+ actor_send(Name, Message) :-
++    \+ integer(Name),
+     registered(Name, Pid),
+     !,
+     actor_send(Pid, Message).
+ actor_send(Name, Message) :-
++    \+ integer(Name),
+     registered_service(Name, Pid),
+     !,
+     actor_send(Pid, Message).
+@@ -1104,14 +1131,31 @@
+     hook_send(Pid, Message),
+     !.
+ actor_send(Pid, Message) :-
+-    ( actor_thread(Pid, Thread) ->
+-        catch(thread_send_message(Thread, Message), _, true)
++    ( integer(Pid), send_lock(Pid, M, Key),
++      sig_atomic(with_mutex(M, deliver_locked(Pid, Key, Message))) ->
++        true
+     ; logical_pid(Pid) ->
+         true
+     ; atom(Pid), Pid \== main, \+ native_send_alias(Pid) ->
+         throw(error(existence_error(actor_name, Pid),
+                     context(actor:send/2, 'no actor registered under name')))
+     ; catch(thread_send_message(Pid, Message), _, true)
++    ).
++
++% Never take the registry mutex, run user code or nest sends under this lock.
++% Defer signals through unlock to prevent reentry and lock inversion.
++deliver_locked(Pid, Key, Message) :-
++    pid_thread(Pid, Thread), !,
++    catch(post_locked(Thread, Key, Message), error(existence_error(thread_object,_),_), true).
++
++% A counter can have gaps between sends to one actor. Allocate the
++% number and post under one lock to preserve the mailbox cutoff. Keep
++% native plain atom notifications raw for thread_get_message/1 relays.
++post_locked(Thread, Key, Message) :-
++    ( atom(Message), \+ sub_atom(Message, 0, 1, _, '$')
++    -> thread_send_message(Thread, Message)
++    ;  flag(Key, Seq, Seq + 1),
++       thread_send_message(Thread, '$wp_packet'(Seq, Message))
+     ).
+ 
+ native_send_alias(Alias) :-
+@@ -1197,25 +1241,42 @@
+ %           [deadline(Deadline), on_timeout(handle_timeout)])
+ %   ==
+ %
+-%   Deferred messages live in a native per-thread non-backtrackable value.
+ 
+ %!  discard_deferred(:Test) is det.
+ %
+-%   Remove already-deferred messages for which call(Test, Message) succeeds.
+-%   Messages still in the native thread queue are untouched. This lets the
+-%   toplevel discard commands skipped before a new call without discarding a
+-%   command sent immediately after it.
+-
++%   Discard matching logical sends strictly before the selected packet.
++%   Read the cutoff once. Cleanup must never advance it by doing a public
++%   receive. A hook that fails or throws leaves its packet in the queue.
+ discard_deferred(Test) :-
+-    deferred_list(Deferred),
+-    discard_deferred_(Deferred, Test, Kept),
+-    deferred_put(Kept).
++    (   nb_current('$wp_cutoff', before(Box, Before))
++    ->  discard_parked(Box, Before, Test),
++        catch(discard_before(Box, Before, Test), '$wp_end_of_prefix', true)
++    ;   true
++    ).
+ 
+-discard_deferred_([], _, []).
+-discard_deferred_([Message|Messages], Test, Kept) :-
+-    ( call(Test, Message) -> Kept = Rest ; Kept = [Message|Rest] ),
+-    discard_deferred_(Messages, Test, Rest).
++% Parked packets precede every remaining native packet. Apply the
++% same frozen protocol boundary to both parts, including repeated cleanup.
++discard_parked(task, _, _).
++discard_parked(thread(_), Before, Test) :-
++    forall((clause(parked(Seq, Msg),true), Seq < Before, once(call(Test,Msg))),
++           remove_parked(Seq)).
+ 
++discard_before(Box, Before, Test) :-
++    (   freeze(Packet, actors:discard_candidate(Packet, Before, Test)),
++        poll_packet(Box, Packet)
++    ->  discard_before(Box, Before, Test)
++    ;   true
++    ).
++
++poll_packet(thread(Thread), Packet) :- thread_get_message(Thread, Packet, [timeout(0)]).
++poll_packet(task, Packet) :- task_recv(Packet, [timeout(0)]).
++
++discard_candidate('$wp_packet'(Seq, Message), Before, Test) :-
++    integer(Seq),
++    ( Seq < Before -> nonvar(Message), call(Test, Message)
++    ; throw('$wp_end_of_prefix')
++    ).
++
+ receive(Clauses) :-
+     receive(Clauses, []).
+ 
+@@ -1234,15 +1295,500 @@
+ % spurious solutions and lose the caller's binding.  The isolation trampoline
+ % constructs the exact Module:{Clauses} term and enters here instead.
+ receive_qualified(Clauses, Options) :-
+-    check_committed_exit,
+     thread_self(Mailbox),
+-    deferred_list(Deferred),
+-    (   select_deferred(Deferred, Clauses, Body, Rest)
+-    ->  deferred_put(Rest),
+-        call(Body)
+-    ;   receive_loop(Mailbox, Clauses, Options, Deferred)
++    ( exit_reason(Pid, _), thread_pid(Mailbox, Pid), \+ actor_finishing(Pid)
++    -> throw(actor_exit)
++    ; true
++    ),
++    % Inline the two common complete option lists. Never instantiate
++    % an open list or an unknown option to make it fit the shortcut.
++    ( Options==[] -> Wait=[]
++    ; is_list(Options), Options=[Opt,On], nonvar(Opt), Opt=timeout(T), number(T), T>=0,
++      nonvar(On), On=on_timeout(_) -> Wait=[Opt]
++    ; probe_wait(Options, Wait) ),
++    % Inline Trealla 4.2.12's sig_atomic/1 around just the nonblocking
++    % catch-all attempt. No callback, guard or sleeping wait in this block.
++    % A returning handler cannot insert a prefix between the check and take.
++    % Unpack an accepted catch-all once, binding its plain head and
++    % recording the delivery boundary before entering the user's body.
++    (   Wait \== expired,
++        ( nonvar(Clauses), Clauses = _:{Rule}, nonvar(Rule), Rule = (Head -> Body),
++          var(Head), '$unattributed_var'(Head),
++          '$sig_block'(B),
++          ( catch(take_now(Mailbox,Packet),
++                  Err, ('$sig_unblock'(B),throw(Err)))
++          -> '$sig_unblock'(B) ; '$sig_unblock'(B), fail )
++        -> ( nonvar(Packet), Packet = '$wp_packet'(Seq, Head), integer(Seq) ->
++               '$gvar_put'('$wp_cutoff', '$bb'(before(thread(Mailbox), Seq)), false)
++           ; Head = Packet, nb_setval('$wp_cutoff', none) )
++        ; scoped_take(Clauses, Mailbox, Wait, Packet, Body),
++          % Same cutoff as remember_cutoff/2, inlined on this hot path.
++          ( Packet = '$wp_packet'(Seq, _), integer(Seq) ->
++              '$gvar_put'('$wp_cutoff', '$bb'(before(thread(Mailbox),Seq)), false)
++          ; nb_setval('$wp_cutoff',none) ) )
++    ->  call(Body)
++    ;   option(on_timeout(Goal), Options, true),
++        call(Goal)
++    ).
++
++% We already know that an unguarded plain variable accepts the head.
++% The caller holds signals across choosing the FIFO, removal and clearing
++% its metadata. Logical-update order gives us the oldest remaining fact.
++% Cut before removing the copy. Only a miss can try the native queue,
++% and a miss there must return to the unmasked, scoped wait.
++take_now(_,Packet) :-
++    clause(parked(Seq,Msg),true), !,
++    Packet='$wp_packet'(Seq,Msg),
++    % No other consumer can run in this masked interval. The copy above
++    % owns the bindings, so the actual removal can backtrack locally.
++    \+ \+ retract(parked(_,_)),
++    ( clause(parked(_,_),true) -> true ; clear_pending ).
++take_now(Box,Packet) :- thread_get_message(Box,Packet,[timeout(0)]).
++
++% Commit to the first successful clause for this candidate. Keep
++% the cut inside this predicate. If a nested receive took that number,
++% the caller must undo bindings and continue with the next packet.
++select_once(_:{Rules}, Msg, Body) :-
++    select_body_aux(Rules, Msg, Body), !.
++
++try_head(Level, Clauses, Box, Wait, Start, Packet, Body) :-
++    ( thread_peek_message(Box, First), nonvar(First),
++      First = '$wp_packet'(Seq,Msg), integer(Seq)
++    % Specialize select_once/3 for a single guard. Commit to its first
++    % successful match before the exact take, including any wakeups.
++    -> ( ( Clauses=_:{R}, nonvar(R), R=(H -> Body), nonvar(H), H=if(P,G) ->
++             once((subsumes_term(P, Msg), P=Msg,
++                   catch(once(G), E, guard_exception(E))))
++         ; select_once(Clauses, Msg, Body) ),
++         thread_get_message(Box, '$wp_packet'(Seq,_), [timeout(0)])
++       -> Packet = First
++       ; failed_first(Level, First, Clauses, Box, Wait, Start, Packet, Body) )
++    ; take_remaining(Clauses, Box, Wait, Start, Packet, Body)
++    ).
++
++% Never run a failed guard twice on the same delivery in this scan.
++% A later receive, or a new packet with equal data, must run it again.
++failed_first(Level, First, Clauses, Box, Wait, Start, Packet, Body) :-
++    First = '$wp_packet'(Seq,Msg),
++    ( Level == outer, eligible(Msg) ->
++        % Two common first rejections. An open key with the same tag
++        % needs replay. An incompatible exact key permits exclusion.
++        % A successful move uses one of the 64 or 1024 slots.
++        ( Clauses=_:{Rules}, nonvar(Rules), Rules=(Rule -> Body),
++          nonvar(Rule), compound(Rule),
++          ( Rule=if(Pattern,Guard) ->
++              compound(Pattern), arg(1,Pattern,X), var(X),
++              functor(Pattern,F,A), functor(Msg,F,A),
++              term_variables(Pattern,Vars), plain_vars(Vars), Key=replay
++          ; arg(1,Rule,X), (atom(X) ; integer(X)), arg(1,Msg,Y), X\==Y,
++            functor(Rule,F,A), Key=tag(F,A,exact(X)) ),
++          \+ clause(pending(_),true) ->
++            ( move_packet(Box,Seq,Msg,Key) ->
++                ( Key==replay ->
++                    replay_head(63,Pattern,Guard,Clauses,Box,Wait,Start,Packet,Body)
++                ; skip_heads(1023,Key,Clauses,Box,Wait,Start,Packet,Body) )
++            ; scan_rest(Seq, Clauses, Box, Wait, Start, Packet, Body) )
++        ; prefix_room(Clauses,Msg,Key,Room), move_packet(Box,Seq,Msg,Key) ->
++            Left is Room-1,
++            ( Key == replay, Clauses=_:{Rules}, nonvar(Rules), Rules=(Rule -> Body),
++              nonvar(Rule), Rule=if(Pattern,Guard),
++              term_variables(Pattern,Vars), plain_vars(Vars) ->
++                replay_head(Left, Pattern, Guard, Clauses, Box, Wait, Start, Packet, Body)
++            ; Key == replay ->
++                try_head(replay(Left), Clauses, Box, Wait, Start, Packet, Body)
++            ; skip_heads(Left, Key, Clauses, Box, Wait, Start, Packet, Body) )
++        ; scan_rest(Seq, Clauses, Box, Wait, Start, Packet, Body) )
++    ; Level = replay(N), N>0, eligible(Msg), move_packet(Box,Seq,Msg,replay) ->
++        Left is N-1,
++        try_head(replay(Left), Clauses, Box, Wait, Start, Packet, Body)
++    ; scan_rest(Seq, Clauses, Box, Wait, Start, Packet, Body)
++    ).
++
++% The outer reader already moved the first rejection. For a single
++% guard with plain pattern variables, eligible native packets satisfy
++% the same ground, acyclic invariant as saved_candidate/4. Test each
++% guard afresh. A stale take must unwind the bindings. A barrier or
++% limit goes back to the full matcher before any guard runs on it.
++replay_head(N, Pattern, Guard, Clauses, Box, Wait, Start, Packet, Body) :-
++    ( N>0, thread_peek_message(Box, First), nonvar(First),
++      First='$wp_packet'(Seq,Msg), integer(Seq),
++      % Inline eligible/1 and the masked move_packet/4 on this loop.
++      compound(Msg), acyclic_term(Msg), ground(Msg), \+ functor(Msg,'$actor_started',2) ->
++        ( unify_with_occurs_check(Pattern, Msg),
++          catch(once(Guard), Error, guard_exception(Error)),
++          thread_get_message(Box, '$wp_packet'(Seq,_), [timeout(0)]) ->
++            Packet=First
++        ; '$sig_block'(B),
++          ( catch(save_one(Box,Seq,Msg,replay),Err,('$sig_unblock'(B), '$rethrow'(Err)))
++          -> '$sig_unblock'(B) ; '$sig_unblock'(B), fail ) ->
++            Left is N-1,
++            replay_head(Left, Pattern, Guard, Clauses, Box, Wait, Start, Packet, Body)
++        ; scan_rest(Seq, Clauses, Box, Wait, Start, Packet, Body) )
++    ; try_head(replay(N), Clauses, Box, Wait, Start, Packet, Body) ).
++
++% Keep the exclusion key and the remaining room separate through the
++% loop. On the first possible match, barrier or limit, try the same
++% peeked packet once, then leave any further scanning to the queue.
++skip_heads(N, Key, Clauses, Box, Wait, Start, Packet, Body) :-
++    ( thread_peek_message(Box, First), nonvar(First),
++      First='$wp_packet'(Seq,Msg), integer(Seq) ->
++        ( N>0, eligible(Msg), \+ possible(Key, Msg), move_packet(Box,Seq,Msg,Key) ->
++            Left is N-1,
++            skip_heads(Left, Key, Clauses, Box, Wait, Start, Packet, Body)
++        ; select_once(Clauses, Msg, Body),
++          thread_get_message(Box, '$wp_packet'(Seq,_), [timeout(0)]) ->
++            Packet=First
++        ; scan_rest(Seq, Clauses, Box, Wait, Start, Packet, Body) )
++    ; take_remaining(Clauses, Box, Wait, Start, Packet, Body) ).
++
++% The backlog may grow between receives. Count only on another
++% eligible native rejection, never on a successful head or FIFO drain.
++% Nested takes can shrink the prefix, but only the outer reader adds.
++prefix_room(Clauses,Msg,Key,Room) :-
++    ( clause(pending(prefix(Old)),true) ->
++        \+ clause(pending(full),true),
++        ( Old == replay -> Key=replay, Limit=64
++        ; selection_key(Clauses,Old), \+ possible(Old,Msg), Key=Old, Limit=1024 ),
++        findall(1,clause(parked(_,_),true),Ones), length(Ones,Used),
++        ( Used < Limit ->
++            Room is Limit-Used,
++            % Invalidate before granting the outer reader a batch of
++            % appends. Nested readers can neither append nor publish.
++            ( Old == replay -> clear_ids ; true )
++        ; sig_atomic((clause(pending(prefix(_)),true) -> assertz(pending(full)) ; true)), fail )
++    % Fuse rule_key/2 and possible/2 for one compound head. Construct a
++    % structural key only when it actually excludes this first packet.
++    % Other heads and disjunctions retain the general proof below.
++    % Msg is already an eligible compound.
++    ; nonvar(Clauses), Clauses=_:{Rules}, nonvar(Rules), Rules=(Head -> _), nonvar(Head),
++      ( Head=if(P,_) -> compound(P) ; P=Head, compound(P) ),
++      functor(P,F,A), arg(1,P,X) ->
++        ( (atom(X) ; integer(X)) ->
++            ( functor(Msg,F,A), arg(1,Msg,Y), X==Y -> Key=replay, Room=64
++            ; Key=tag(F,A,exact(X)), Room=1024 )
++        ; functor(Msg,F,A) -> Key=replay, Room=64
++        ; Key=tag(F,A,any), Room=1024 )
++    ; selection_key(Clauses,K), \+ possible(K,Msg) -> Key=K, Room=1024
++    ; Key=replay, Room=64
++    ).
++
++scan_rest(Seq, Clauses, Box, Wait, Start, Packet, Body) :-
++    freeze(Packet, actors:probe_rest(Packet,Seq,Clauses,Body)),
++    remaining(Wait, Start, Remaining),
++    thread_get_message(Box, Packet, Remaining).
++
++probe_rest(Packet, Seq, _:{Rules}, Body) :-
++    ( Packet = '$wp_packet'(Id, Payload) -> Id \== Seq, Message = Payload ; Message = Packet ),
++    select_body_aux(Rules, Message, Body), !.
++
++% Publish only after a successful take. Native administrative traffic
++% has no logical sequence number and cannot authorize prefix cleanup.
++remember_cutoff(Box, Packet) :-
++    ( Packet = '$wp_packet'(Seq, _), integer(Seq) -> Cutoff = before(Box, Seq)
++    ; Cutoff = none
++    ),
++    '$gvar_put'('$wp_cutoff', '$bb'(Cutoff), false).
++
++% Startup must also skip a queued bare variable without binding it.
++probe_started(Packet, Pid, Result) :-
++    Pattern = '$wp_packet'(_, '$actor_started'(Pid, Result)),
++    subsumes_term(Pattern, Packet),
++    Pattern = Packet.
++
++% Read both stores via clause/2, even for existence checks. On Trealla
++% 4.2.12 a direct call can leave a reference into a fact until query exit.
++% clause/2 returns an independent copy. Double negation around removal
++% forces a real retry (which releases the engine's undo entry) without
++% undoing the database change. All bindings needed later are made outside.
++:- thread_local(parked/2).
++:- thread_local(pending/1).
++skip_key(Key) :- clause(pending(prefix(Key)),true).
++clear_ids :- \+ \+ retractall(pending(ids(_,_))).
++clear_pending :- \+ \+ retractall(pending(_)).
++
++% Report an empty poll only after checking both queues under the mask.
++% If the native queue looked empty but the check found work, go straight
++% to the scoped selector. It rechecks both parts, including new arrivals.
++scoped_take(Clauses, Box, Wait, Packet, Body) :-
++    ( Wait == [timeout(0)] ->
++      Start=none,
++      ( message_queue_property(Box,size(0)) ->
++        '$sig_block'(B0),
++        ( catch((\+ clause(pending(_),true), \+ thread_peek_message(Box,_)),
++                E0, ('$sig_unblock'(B0),throw(E0)))
++        -> '$sig_unblock'(B0), fail
++        ; '$sig_unblock'(B0), Scan=yes )
++      ; true )
++    ; start_budget(Wait, Start) ),
++    ( var(Scan), nonvar(Clauses), Clauses = _:{Rule}, nonvar(Rule), Rule = (Head -> Body),
++      % Saved packets are compounds. An atom can never match one.
++      % Raw atoms have no sequence, so hold signals from peek to take.
++      ( atom(Head) ->
++          '$sig_block'(B),
++          ( catch((thread_peek_message(Box, First), First == Head,
++                   thread_get_message(Box, Packet, [timeout(0)])),
++                  Err, ('$sig_unblock'(B),throw(Err)))
++          -> '$sig_unblock'(B) ; '$sig_unblock'(B), fail )
++      ; compound(Head), \+ functor(Head, if, 2),
++        % No user code or waiting on this path. Check the prefix AFTER
++        % peeking, since a returning signal may have saved earlier packets.
++        % A later nested take or transfer invalidates the exact sequence.
++        ( thread_peek_message(Box, Packet), nonvar(Packet),
++          Packet='$wp_packet'(Seq,Msg), integer(Seq),
++          % The current head is already a single unguarded compound.
++          % A tag excludes every saved message of that functor/arity
++          % (any), or those with a particular first argument (exact).
++          % Check that the head is covered without binding its variables.
++          % Replay and disjunctions still need the scoped selector.
++          ( clause(pending(prefix(Key)),true) ->
++              Key=tag(F,A,Arg), functor(Head,F,A),
++              ( Arg==any -> true ; Arg=exact(X), arg(1,Head,Y), X==Y )
++          ; true )
++        % On a miss, try one exact-key lookup before building a prefix.
++        ; message_queue_property(Box,size(2)),
++          second_packet(Box,Rule,Seq,Msg),
++          Packet='$wp_packet'(Seq,Msg) ),
++        term_variables(Head-Msg,Vs), plain_vars(Vs),
++        match_message(Head,Msg),
++        thread_get_message(Box, '$wp_packet'(Seq,_), [timeout(0)]) )
++    -> true
++    % On any miss unwind the tentative bindings. Guarded, attributed
++    % and multi-clause reads still go through the scoped selector.
++    % Inline the fixed-key operations of Trealla 4.2.12's nb_current/2
++    % and nb_setval/2. Only an absent reader marker counts as unset here.
++    ; catch('$gvar_get'('$wp_reading', '$bb'(1)),
++            error(existence_error(variable,'$wp_reading'),_), fail) ->
++        choose_packet(nested, Clauses, Box, Wait, Start, Packet, Body)
++    % Register the reset before claiming the reader. As in Trealla's
++    % call_cleanup/2, preserve the original exception if cleanup throws.
++    % The enclosing handler also repairs an interrupted normal reset.
++    ; catch((
++        '$register_cleanup'('$gvar_put'('$wp_reading','$bb'(0),false)),
++        '$call_cleanup'(('$gvar_put'('$wp_reading','$bb'(1),false),
++                         choose_packet(outer, Clauses, Box, Wait, Start, Packet, Body)),
++                        Ball,
++                        (catch('$gvar_put'('$wp_reading','$bb'(0),false),_,true),
++                         '$rethrow'(Ball)))),
++        Error, ('$gvar_put'('$wp_reading','$bb'(0),false), throw(Error)))
+     ).
+ 
++second_packet(Box,Rule,Seq,Msg) :-
++    rule_key(Rule,K), K=tag(F,N,exact(X)),
++    % Only the number survives this speculative native unification.
++    % Read the payload afresh. An open key must stay open for the
++    % ordinary one-sided match above, even if it unified with Probe.
++    functor(Probe,F,N), arg(1,Probe,X),
++    thread_peek_message(Box,'$wp_packet'(Seq,Probe)), integer(Seq),
++    thread_peek_message(Box,'$wp_packet'(Seq,Msg)),
++    % If the candidate still exists it is one of these two packets.
++    % A distinct first delivery is the only one it could bypass. Check
++    % the saved prefix after peeking, and commit by exact number above.
++    message_queue_property(Box,size(2)),
++    thread_peek_message(Box,First), nonvar(First),
++    First='$wp_packet'(Old,Other), integer(Old), Old \== Seq,
++    \+ clause(pending(_),true), eligible(Other), \+ possible(K,Other),
++    % If the previous cutoff is later than this packet, let the normal
++    % selector save the rejection on a repeat instead of scanning again.
++    ( nb_current('$wp_cutoff',before(thread(Box),Last)), integer(Last) -> Old > Last ; true ).
++
++% Unification hooks could re-enter receive or have observable effects.
++plain_vars([]).
++plain_vars([X|Xs]) :- '$unattributed_var'(X), plain_vars(Xs).
++
++choose_packet(Level, Clauses, Box, Wait, Start, Packet, Body) :-
++    ( clause(pending(prefix(Key)),true) ->
++        % A variable first argument cannot exclude a saved packet of
++        % the same functor and arity. If the oldest is such a witness,
++        % skip building and testing a key. Still run the full saved
++        % selection from the beginning, even if a nested take intervened.
++        ( Key == replay, Clauses=_:{R}, nonvar(R), R=(H -> Body), nonvar(H), H=if(P,Guard),
++          compound(P), arg(1,P,X), var(X), functor(P,F,A),
++          once(clause(parked(_,Candidate),true)), functor(Candidate,F,A) ->
++            % Reuse the decoded guard on a native candidate after a
++            % saved miss. Peek afresh since a guard may have reentered.
++            ( take_parked(Level, Box, Clauses, Packet, Body) -> true
++            ; thread_peek_message(Box, First), nonvar(First),
++              First='$wp_packet'(Seq,Msg), integer(Seq) ->
++                ( once((subsumes_term(P, Msg), P=Msg,
++                        catch(once(Guard), E, guard_exception(E)))),
++                  thread_get_message(Box, '$wp_packet'(Seq,_), [timeout(0)]) ->
++                    Packet=First
++                ; failed_first(Level, First, Clauses, Box, Wait, Start, Packet, Body) )
++            ; take_remaining(Clauses, Box, Wait, Start, Packet, Body) )
++        ; selection_key(Clauses,K),
++          ( Key == K -> true ; Level == outer, certify(K) ) ->
++            try_head(Level, Clauses, Box, Wait, Start, Packet, Body)
++        ; take_parked(Level, Box, Clauses, Packet, Body) -> true
++        ; try_head(Level, Clauses, Box, Wait, Start, Packet, Body) )
++    ; try_head(Level, Clauses, Box, Wait, Start, Packet, Body)
++    ), !.
++
++% A new pattern may exclude everything a previous guard rejected.
++% Prove that for every remaining packet before bypassing the selector.
++% A nested take during the proof can only remove packets. Do not
++% recreate metadata if it has drained the prefix.
++certify(Key) :-
++    \+ (clause(parked(_,Msg),true), possible(Key,Msg)),
++    sig_atomic(( clause(pending(prefix(_)),true) ->
++        clear_pending, assertz(pending(prefix(Key)))
++    ; true )).
++
++% Time spent inspecting old messages counts against a relative wait.
++% Absolute deadlines already travel unchanged to the native operation.
++start_budget([timeout(T)], Start) :- T>0, !, '$monotonic_time'(Start).
++start_budget(_, none).
++
++take_remaining(Clauses, Box, Wait, Start, Packet, Body) :-
++    remaining(Wait, Start, Remaining),
++    take_message(Clauses, Box, Remaining, Packet, Body).
++
++remaining(Wait, Start, Remaining) :-
++    ( Start == none -> Remaining = Wait
++    ; Wait = [timeout(T)], '$monotonic_time'(Now),
++      Left is max(0, T-(Now-Start)), Remaining = [timeout(Left)]
++    ).
++
++take_parked(Level, Box, _:{Rules}, '$wp_packet'(Seq,Message), Body) :-
++    % All parked messages are ground and acyclic. For a single guard
++    % with plain pattern variables, the message has no variables for
++    % subsumption to protect. Keep the occurs check and run each guard.
++    ( nonvar(Rules), Rules=(Rule -> Body), nonvar(Rule), Rule=if(Pattern,Guard),
++      term_variables(Pattern,Vars), plain_vars(Vars) ->
++        saved_candidate(Level,Box,Seq,Message),
++        unify_with_occurs_check(Pattern, Message),
++        catch(once(Guard), Error, guard_exception(Error))
++    ; saved_candidate(Level,Box,Seq,Message),
++      ( select_body_aux(Rules,Message,Body) -> true ; fail ) ),
++    remove_parked(Seq), !.
++
++% Close the database enumeration before any hook or guard can re-enter.
++% Try the oldest copy without building a list. Only on a miss snapshot
++% or reuse the remaining numbers in FIFO order. Nested reads can remove but
++% cannot add, so look up each still-live number and never retry First.
++saved_candidate(Level,Box,Seq,Message) :-
++    % On Trealla 4.2.12 clause/2 leaves a choice point if it has
++    % alternatives. An unchanged level means the tail is empty. Read
++    % both levels before the cut and before running any user code.
++    '$get_level'(Before),
++    clause(parked(First,Head),true), '$get_level'(After), !,
++    ( Seq=First, Message=Head
++    ; Before \== After,
++      ( clause(pending(ids(First,Ids)),true) -> member(Seq,Ids)
++      % Size is only a cost hint. Under the delivery lock, numbers
++      % increase in FIFO order. Even a subsequently removed native
++      % head bounds the saved tail: nested readers can only shrink it.
++      % Probe at most eight numbers. Shared counters and removals can
++      % leave holes, so always look up each number before matching.
++      ; message_queue_property(Box,size(1)),
++        thread_peek_message(Box,Native), nonvar(Native),
++        Native='$wp_packet'(Next,_), integer(Next), Next > First, Next-First =< 9 ->
++          Low is First+1, High is Next-1,
++          between(Low,High,Seq)
++      % Otherwise use the normal snapshot. Only drop First if it
++      % survived the guard and is still at the front.
++      ; findall(Id, clause(parked(Id,_),true), All),
++        ( All = [First|Ids] -> true ; Ids = All ),
++        ( Level == outer -> remember_tail(First,Ids) ; true ),
++        member(Seq,Ids) ),
++      once(clause(parked(Seq,Message),true)) ).
++
++% Only replay prefixes (at most 64 deliveries) get a snapshot. A
++% deletion can leave a hole, and losing First makes this key miss.
++% A nested take may have drained the prefix during findall/3. Check
++% again under the mask so we never recreate orphaned metadata.
++remember_tail(First,Ids) :-
++    '$sig_block'(B),
++    ( catch((clause(pending(prefix(replay)),true),
++             clear_ids, assertz(pending(ids(First,Ids)))),
++            E, ('$sig_unblock'(B), '$rethrow'(E)))
++    -> '$sig_unblock'(B)
++    ;  '$sig_unblock'(B) ).
++
++remove_parked(Seq) :-
++    sig_atomic((\+ \+ retract(parked(Seq,_)),
++        ( clause(parked(_,_),true) -> true ; clear_pending ))).
++
++% Include the first argument only for an exact atom or integer. Rebuild
++% the key on every call. A variable pattern disables the shortcut.
++selection_key(Clauses, Key) :-
++    nonvar(Clauses), Clauses = _:{Rules}, nonvar(Rules), rule_key(Rules, Key).
++
++rule_key((A ; B), either(K,L)) :-
++    !, nonvar(A), nonvar(B), rule_key(A,K), rule_key(B,L).
++rule_key((H -> _), tag(F,N,Arg)) :-
++    nonvar(H), ( H = if(P,_) -> nonvar(P) ; P = H ),
++    functor(P,F,N),
++    ( N>0, arg(1,P,X), (atom(X) ; integer(X)) -> Arg=exact(X) ; Arg=any ).
++
++possible(tag(F,N,Arg), Msg) :-
++    functor(Msg,F,N),
++    ( Arg == any -> true ; Arg=exact(X), arg(1,Msg,Y), X == Y ).
++possible(either(K,L), Msg) :- (possible(K,Msg) ; possible(L,Msg)).
++
++eligible(Msg) :-
++    compound(Msg), acyclic_term(Msg), ground(Msg),
++    \+ functor(Msg,'$actor_started',2).
++
++% Specialize sig_atomic/1 for this deterministic transfer. Restore the
++% previous mask even if a nested receiver already took this sequence.
++move_packet(Box,Seq,Msg,Key) :-
++    '$sig_block'(B),
++    ( catch(save_one(Box,Seq,Msg,Key),Error,('$sig_unblock'(B), '$rethrow'(Error)))
++    -> '$sig_unblock'(B) ; '$sig_unblock'(B), fail ).
++
++save_one(Box,Seq,Msg,Key) :-
++    % Reuse the ground packet we peeked. A nested call might already
++    % have consumed it. Stage the copy and commit by unique sequence
++    % with signals held. Roll back the staged copy on a stale take.
++    ( clause(pending(_),true) -> true ; assertz(pending(prefix(Key))) ),
++    assertz(parked(Seq,Msg)),
++    ( catch(thread_get_message(Box, '$wp_packet'(Seq,_), [timeout(0)]),
++            Error, (remove_parked(Seq),throw(Error))) -> true
++    ; remove_parked(Seq), fail ).
++
++% Only a single, unguarded, unconstrained variable accepts every
++% candidate. An attributed variable can reject even a ground message.
++% Keep the body outside the hook so only the matching head is captured.
++take_message(Clauses, Mailbox, Wait, Packet, Body) :-
++    nonvar(Clauses), Clauses = _:{Rule}, nonvar(Rule), Rule = (Head -> Body), !,
++    (   var(Head), '$unattributed_var'(Head)
++    ->  thread_get_message(Mailbox, Packet, Wait),
++        ( nonvar(Packet), Packet = '$wp_packet'(_, V) -> Head = V ; Head = Packet )
++    ;   freeze(Packet, actors:probe_head(Packet, Head)),
++        thread_get_message(Mailbox, Packet, Wait)
++    ).
++take_message(Clauses, Mailbox, Wait, Packet, Body) :-
++    freeze(Packet, actors:probe_select(Packet, Clauses, Body)),
++    thread_get_message(Mailbox, Packet, Wait).
++
++% A single rule already determines the body. Give the original
++% selector a placeholder so the hook only needs to carry the head.
++probe_head(Packet, Head) :-
++    ( Packet = '$wp_packet'(_, Payload) -> Message = Payload ; Message = Packet ),
++    select_body_aux((Head -> true), Message, true).
++
++% Commit to the first successful clause here. The body runs later,
++% after the native queue has committed the take.
++probe_select(Packet, _:{Rules}, Body) :-
++    ( Packet = '$wp_packet'(_, Payload) -> Message = Payload ; Message = Packet ),
++    select_body_aux(Rules, Message, Body), !.
++
++probe_wait(Options, [timeout(T)]) :-
++    is_list(Options), Options = [First],
++    nonvar(First), First = timeout(T), number(T), T >= 0, !.
++probe_wait(Options, Wait) :-
++    must_be(list, Options),
++    forall((member(O, Options), nonvar(O), O = deadline(D)),
++           validate_receive_deadline(D)),
++    (   option(timeout(T), Options)
++    ->  ( number(T), T >= 0 -> Wait = [timeout(T)]
++        ; throw(error(domain_error(timeout, T), receive/2)) )
++    ;   option(deadline(End), Options)
++    ->  get_time(Now),
++        ( End =< Now -> Wait = expired ; Wait = [deadline(End)] )
++    ;   Wait = []
++    ).
++
+ %!  receive_loop(+Mailbox, +Clauses, +Options, +Deferred) is semidet.
+ %
+ %   Dispatcher for the four wait regimes:
+@@ -1463,7 +2009,7 @@
+         Head = if(Pattern, Guard)
+     ->  match_message(Pattern, Message),
+         catch(once(Guard), Error, guard_exception(Error))
+-    ;   match_message(Head, Message)
++    ;   subsumes_term(Head, Message), Head=Message
+     ).
+ 
+ match_message(Pattern, Message) :-

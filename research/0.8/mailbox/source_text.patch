@@ -1,0 +1,56 @@
+--- isolation.pl
++++ isolation.pl
+@@ -755,7 +755,6 @@
+                 isolation:prepare_actor/4)).
+ 
+ text_source(Text) :- atom(Text), !.
+-text_source(Text) :- string(Text), !.
+ text_source(Text) :- is_list(Text).
+ 
+ rewrite_source_options([], _, []).
+@@ -803,7 +802,6 @@
+     fetch_source_uri(URI, Text).
+ 
+ source_text_atom(Text, Text) :- atom(Text), !.
+-source_text_atom(Text, Atom) :- string(Text), !, atom_chars(Atom, Text).
+ source_text_atom(Text, Atom) :- is_list(Text), !,
+     ( Text = [C|_], integer(C) -> atom_codes(Atom, Text)
+     ; atom_chars(Atom, Text)
+@@ -984,7 +982,6 @@
+     bootstrap_line( '\'$actor_load\'([Bad|_]) :- throw(error(domain_error(source_option, Bad), \'$actor_load\'/1)).~n', []),
+     bootstrap_line( '\'$actor_text\'(Text0) :- \'$actor_source_atom\'(Text0, Text), open_string(Text, In), setup_call_cleanup(true, \'$actor_read\'(In), close(In)).~n', []),
+     bootstrap_line( '\'$actor_source_atom\'(Text, Text) :- atom(Text), !.~n', []),
+-    bootstrap_line( '\'$actor_source_atom\'(Text, Atom) :- string(Text), !, atom_chars(Atom, Text).~n', []),
+     bootstrap_line( '\'$actor_source_atom\'(Text, Atom) :- Text = [C|_], integer(C), !, atom_codes(Atom, Text).~n', []),
+     bootstrap_line( '\'$actor_source_atom\'(Text, Atom) :- atom_chars(Atom, Text).~n', []),
+     bootstrap_line( '\'$actor_read\'(In) :- read_term(In, Term, []), ( Term == end_of_file -> true ; \'$actor_term\'(Term), \'$actor_read\'(In) ).~n', []),
+--- source_policy.pl
++++ source_policy.pl
+@@ -657,7 +657,6 @@
+           throw(error(type_error(atom_or_string, Input), uri_atom/2))).
+ 
+ source_text_atom(Text, Text) :- atom(Text), !.
+-source_text_atom(Text, Atom) :- string(Text), !, atom_chars(Atom, Text).
+ source_text_atom(Text, Atom) :- is_list(Text), !,
+     ( Text = [Code|_], integer(Code) -> atom_codes(Atom, Text)
+     ; atom_chars(Atom, Text)
+--- resource_policy.pl
++++ resource_policy.pl
+@@ -209,7 +209,6 @@
+     ).
+ 
+ text_codes(Text, Codes) :- atom(Text), !, atom_codes(Text, Codes).
+-text_codes(Text, Codes) :- string(Text), !, string_codes(Text, Codes).
+ text_codes(Text, Codes) :- is_list(Text), !,
+     ( Text = [C|_], integer(C) -> Codes = Text
+     ; atom_chars(Atom, Text), atom_codes(Atom, Codes)
+--- sandbox_policy.pl
++++ sandbox_policy.pl
+@@ -523,7 +523,6 @@
+                        read_source_terms(Stream, Terms), close(Stream)).
+ 
+ source_text_atom(Text, Text) :- atom(Text), !.
+-source_text_atom(Text, Atom) :- string(Text), !, atom_chars(Atom, Text).
+ source_text_atom(Text, Atom) :- is_list(Text), !,
+     ( Text = [C|_], integer(C) -> atom_codes(Atom, Text)
+     ; atom_chars(Atom, Text)

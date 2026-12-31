@@ -1,0 +1,4 @@
+writer_threw(error(permission_error(create,module,sibling_29),$create_module/1))
+writer_status(exception(error(permission_error(create,module,sibling_29),$create_module/1)))
+   throw(no_ready(11)).
+   % outcomes/3 at /checks/watched.pl:5
