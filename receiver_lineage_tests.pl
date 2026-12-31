@@ -125,7 +125,7 @@ creation_race(Iteration) :-
     race_step(open_namespace,Context,in_lineage(Relay,a,true)),
     race_step(worker_startup,Context,
         spawn_runtime((catch(receiver_lineage:with_wire_context(JSON,Relay,P,spawn,
-                          spawn_runtime(receiver_lineage_tests:wait,Child,
+                          actors:spawn_runtime(receiver_lineage_tests:wait,Child,
                               [link(false),'$entry_context'(caller)])),E,true),
                Parent ! raced(Ref,Child,E)),Worker,
               [link(false),monitor(true),'$entry_context'(caller)])),
